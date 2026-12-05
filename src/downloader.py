@@ -101,6 +101,13 @@ def download_resource(url: str, name: str = None) -> Path:
         referer = getattr(apkmirror, "_last_download_page_url", None)
         if referer:
             headers["Referer"] = referer
+        # Diagnostic only (names, never values): confirm the CF clearance
+        # cookie actually reached the session before the file request.
+        try:
+            names = sorted({c.name for c in session.cookies if "apkmirror" in (c.domain or "")})
+        except Exception:
+            names = []
+        logging.info(f"APKMirror download: cookies={names} referer_set={'Referer' in headers}")
     for attempt in range(2):
         filepath = Path(name) if name else None
         try:
