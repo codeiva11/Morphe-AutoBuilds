@@ -1,4 +1,5 @@
 import json
+import io
 import os
 import re
 import shutil
@@ -225,31 +226,68 @@ _VERSION_CODE_ARCH = {
     "x86_64": "x86_64",
     "x86": "x86",
 }
-_supported_version_codes: dict[str, int] = {}
+# version -> {arch: versionCode}, as declared by the patch CLI.
+_version_codes: dict[str, dict[str, int]] = {}
+_VERSION_LINE_RE = re.compile(
+    r"(?P<version>\d[\w.+()\-]*)\s*\[versionCodes:\s*(?P<codes>[^\]]+)\]"
+)
 
 
 def remember_version_codes(cli_output: str) -> None:
-    """Record the ABI -> versionCode pairs the patch CLI declares.
+    """Record the version -> ABI -> versionCode table the patch CLI prints.
 
-    Morphe CLI prints e.g. ``588.0.0.42.55 [versionCodes: ARM64_V8A=707615136,
-    ARMEABI_V7A=707615135] (123 patches)``. A store can publish several builds
-    for one version string (different uploads/rollouts), and only the declared
-    versionCode is the build the patches were made against. Mirrors use this to
-    pick the matching variant instead of whichever row happens to be first.
+    Morphe CLI prints one line per supported version, for example::
+
+        6.7.8 [versionCodes: ARM64_V8A=5454, ARMEABI_V7A=5454] (1 patch)
+        6.7.9 [versionCodes: ARM64_V8A=5455, ARMEABI_V7A=5455] (1 patch)
+
+    Codes are per version, not per app: comparing a 6.7.8 download against the
+    6.7.9 code would reject a perfectly good build.
     """
-    _supported_version_codes.clear()
-    for abi, code in _VERSION_CODE_RE.findall(cli_output or ""):
-        arch = _VERSION_CODE_ARCH.get(abi.lower())
-        if arch:
-            _supported_version_codes[arch] = int(code)
+    _version_codes.clear()
+    for match in _VERSION_LINE_RE.finditer(cli_output or ""):
+        version = match.group("version").strip()
+        codes: dict[str, int] = {}
+        for abi, code in _VERSION_CODE_RE.findall(match.group("codes")):
+            arch = _VERSION_CODE_ARCH.get(abi.lower())
+            if arch:
+                codes[arch] = int(code)
+        if version and codes:
+            _version_codes[version] = codes
 
 
-def preferred_version_code(arch: str | None) -> int | None:
-    """Return the patch-declared versionCode for ``arch``, if the CLI reported one."""
+def _codes_for_version(version: str | None) -> dict[str, int] | None:
+    if not version:
+        return None
+    direct = _version_codes.get(version.strip())
+    if direct is not None:
+        return direct
+    target = normalize_version(version)
+    if not target:
+        return None
+    for known, codes in _version_codes.items():
+        if normalize_version(known) == target:
+            return codes
+    return None
+
+
+def preferred_version_code(arch: str | None, version: str | None = None) -> int | None:
+    """Return the patch-declared versionCode for ``arch`` at ``version``.
+
+    Returns None when the CLI declared nothing for that version or ABI. Without
+    an explicit ``version`` the answer is only given when every declared version
+    agrees on the code; otherwise None (no evidence, callers must not reject).
+    """
     normalized = (arch or "universal").strip().lower()
     if normalized in ("universal", "noarch", ""):
         normalized = "arm64-v8a"
-    return _supported_version_codes.get(normalized)
+
+    codes = _codes_for_version(version)
+    if codes is not None:
+        return codes.get(normalized)
+
+    known = {c[normalized] for c in _version_codes.values() if normalized in c}
+    return known.pop() if len(known) == 1 else None
 
 
 def get_supported_versions(package_name: str, cli: str, patches: str) -> Optional[list[str]]:
@@ -828,6 +866,79 @@ def has_required_abis(path: Path, arch: str | None) -> tuple[bool, set[str]]:
     if not abis:
         return True, abis
     return required_abis_for_arch(arch).issubset(abis), abis
+
+
+_VERSION_CODE_ATTR_RES_ID = 0x0101021B
+
+
+def _axml_version_code(data: bytes) -> int | None:
+    """Read ``android:versionCode`` from a binary AndroidManifest.xml."""
+    import struct
+
+    if len(data) < 8 or struct.unpack_from("<HHI", data)[0] != 0x0003:
+        return None
+    version_index = None
+    offset = 8
+    while offset + 8 <= len(data):
+        kind, header, size = struct.unpack_from("<HHI", data, offset)
+        if header < 8 or size < header or offset + size > len(data):
+            return None
+        if kind == 0x0180:  # resource map: attribute-name index -> resource id
+            for index in range((size - header) // 4):
+                value = struct.unpack_from("<I", data, offset + header + index * 4)[0]
+                if value == _VERSION_CODE_ATTR_RES_ID:
+                    version_index = index
+        elif kind == 0x0102:  # first start element (the <manifest> root)
+            extension = offset + header
+            start, width, count = struct.unpack_from("<HHH", data, extension + 8)
+            if width:
+                for index in range(count):
+                    attribute = extension + start + index * width
+                    if attribute + 20 > len(data):
+                        break
+                    _ns, name, _raw, _vsize, _res, vtype, value = struct.unpack_from(
+                        "<IIIHBBI", data, attribute
+                    )
+                    if version_index is not None and name == version_index and vtype in (0x10, 0x11):
+                        return int(value)
+            return None
+        offset += size
+    return None
+
+
+def read_version_code(path) -> int | None:
+    """Return the native ``versionCode`` of an APK or split bundle.
+
+    Mirrors publish several uploads under one version *name* (different rollout
+    builds). The patch CLI declares the exact ``versionCodes:`` it was built
+    against, so callers use this to reject a download that is the right version
+    string but the wrong build.
+
+    A standalone APK carries the manifest at its root; an XAPK/APKM/APKS bundle
+    carries it inside the base APK, which is read here too. Returns None when no
+    manifest can be found (no evidence -> never reject on None).
+    """
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            if "AndroidManifest.xml" in names:
+                return _axml_version_code(archive.read("AndroidManifest.xml"))
+            nested_apks = [n for n in names if n.lower().endswith(".apk")]
+            # base.apk first, then the shortest names (the base split).
+            nested_apks.sort(key=lambda n: (not n.lower().endswith("base.apk"), len(n)))
+            for name in nested_apks:
+                try:
+                    nested = zipfile.ZipFile(io.BytesIO(archive.read(name)))
+                except Exception:
+                    continue
+                if "AndroidManifest.xml" not in nested.namelist():
+                    continue
+                code = _axml_version_code(nested.read("AndroidManifest.xml"))
+                if code is not None:
+                    return code
+    except Exception:
+        return None
+    return None
 
 
 def combine_bundles(paths: list[Path], out_path: Path) -> Path | None:
