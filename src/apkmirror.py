@@ -10,6 +10,12 @@ base_url = "https://www.apkmirror.com"
 _blocked_by_cloudflare = False
 _use_trawl = False
 _use_browser = False
+
+# Referer of the last APKMirror download page (the `.../download/?key=...`
+# page whose `#download-link` anchor produced the download.php URL).
+# APKMirror's download.php rejects requests without it (403); the file
+# downloader reads this so the GET mimics a real browser click.
+_last_download_page_url: str | None = None
 # NOTE: upstream syncs dropped this line twice (Nov 28 + Dec 5 merges) — without
 # it _get_main_page()/get_download_link() raise NameError on entry and the whole
 # APKMirror path is dead for every app. Do not remove.
@@ -913,6 +919,8 @@ def get_download_link(version: str, app_name: str, config: dict, arch: str = Non
 
             button = soup.find('a', id='download-link')
             if button:
+                global _last_download_page_url
+                _last_download_page_url = final_download_page_url
                 return base_url + button['href']
     except Exception as e:
         logging.error(f"Error in download flow: {e}")
