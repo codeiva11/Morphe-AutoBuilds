@@ -68,6 +68,11 @@ def _cf_get(url, **kwargs):
         if rendered:
             for name, value in rendered.cookies.items():
                 session.cookies.set(name, value, domain=".apkmirror.com")
+            if rendered.user_agent:
+                # Cloudflare binds the clearance cookie to the browser that
+                # earned it; presenting a different UA gets the cookie
+                # rejected (bare 403 on the file download). Match it.
+                session.headers["User-Agent"] = rendered.user_agent
             logging.info("APKMirror page obtained through the CI browser service")
             return rendered
         return None
@@ -80,6 +85,8 @@ def _cf_get(url, **kwargs):
         if rendered:
             for name, value in rendered.cookies.items():
                 session.cookies.set(name, value, domain=".apkmirror.com")
+            if rendered.user_agent:
+                session.headers["User-Agent"] = rendered.user_agent
             logging.info("APKMirror page obtained through the Patchright browser fallback")
             return rendered
         return None
