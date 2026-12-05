@@ -10,6 +10,10 @@ base_url = "https://www.apkmirror.com"
 _blocked_by_cloudflare = False
 _use_trawl = False
 _use_browser = False
+# NOTE: upstream syncs dropped this line twice (Nov 28 + Dec 5 merges) — without
+# it _get_main_page()/get_download_link() raise NameError on entry and the whole
+# APKMirror path is dead for every app. Do not remove.
+_main_page_cache: dict[str, tuple[int, bytes]] = {}
 
 
 class ApkMirrorBlocked(RuntimeError):
