@@ -332,6 +332,17 @@ jobs:
           final_count=$(ls -1 ./release-apks/*.apk 2>/dev/null | wc -l || echo "0")
           echo "📊 Total APKs: $final_count"
 
+      - name: Guard Release Against Version Regressions
+        if: steps.check-apks.outputs.skip_release == 'false'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "🛡️ Checking freshly built APKs against the current 'latest' release..."
+          echo "   Any build OLDER than the released version is dropped here, so the"
+          echo "   release can never regress (run #130: youtube 21.30.216 -> 20.26.46)."
+          python scripts/guard_release_versions.py
+
       - name: Build Final Manifest
         if: steps.check-apks.outputs.skip_release == 'false'
         run: |
