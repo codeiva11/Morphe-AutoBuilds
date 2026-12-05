@@ -221,31 +221,40 @@ def main() -> int:
             to_delete.append(asset)  # same app/arch, but a different (older) version
         # else: an app/arch we didn't rebuild this run -> leave it untouched
 
+    # Track APKs actually removed (or that would be removed in a dry run) so
+    # the sidecar cleanup below sees the POST-deletion asset list. The
+    # original code compared sidecars against the PRE-deletion list, so a
+    # sidecar whose APK was just deleted was never recognised as orphaned;
+    # and the early return when no APK was superseded skipped sidecar
+    # cleanup entirely.
+    deleted_names = set()
+    apk_failures = False
     if not to_delete:
         print("No superseded APK assets found.")
-        return 0
+    else:
+        print(f"Found {len(to_delete)} superseded APK asset(s) to remove:")
+        deleted = 0
+        for asset in to_delete:
+            name = str(asset.get("name", ""))
+            asset_id = str(asset.get("id") or asset.get("apiUri", "")).strip()
+            # If gh gave us a URL instead of a bare id, extract the trailing number.
+            if asset_id and "/" in asset_id:
+                asset_id = asset_id.rstrip("/").rsplit("/", 1)[-1]
+            if args.dry_run:
+                print(f"  [dry-run] would delete: {name}")
+                deleted_names.add(name)
+            else:
+                if delete_asset(args.release, name, asset_id):
+                    print(f"  🗑️  deleted: {name}")
+                    deleted += 1
+                    deleted_names.add(name)
 
-    print(f"Found {len(to_delete)} superseded APK asset(s) to remove:")
-    deleted = 0
-    for asset in to_delete:
-        name = str(asset.get("name", ""))
-        asset_id = str(asset.get("id") or asset.get("apiUri", "")).strip()
-        # If gh gave us a URL instead of a bare id, extract the trailing number.
-        if asset_id and "/" in asset_id:
-            asset_id = asset_id.rstrip("/").rsplit("/", 1)[-1]
-        if args.dry_run:
-            print(f"  [dry-run] would delete: {name}")
-        else:
-            if delete_asset(args.release, name, asset_id):
-                print(f"  🗑️  deleted: {name}")
-                deleted += 1
-
-    action = "would delete" if args.dry_run else "deleted"
-    print(f"Done. {action} {len(to_delete) if args.dry_run else deleted} superseded asset(s).")
-    if not args.dry_run and deleted != len(to_delete):
-        print(f"❌ {len(to_delete) - deleted} asset(s) could not be deleted; "
-              f"superseded APKs remain in the release.", file=sys.stderr)
-        return 1
+        action = "would delete" if args.dry_run else "deleted"
+        print(f"Done. {action} {len(to_delete) if args.dry_run else deleted} superseded asset(s).")
+        if not args.dry_run and deleted != len(to_delete):
+            print(f"❌ {len(to_delete) - deleted} asset(s) could not be deleted; "
+                  f"superseded APKs remain in the release.", file=sys.stderr)
+            apk_failures = True
 
     # Clean up orphaned .sha256 sidecars whose APK is gone from the release.
     # A sidecar is kept only if its APK basename is in the keep-set or still
@@ -256,8 +265,8 @@ def main() -> int:
     except RuntimeError as e:
         print(f"⚠️  could not list .sha256 assets, skipping sidecar cleanup: {e}",
               file=sys.stderr)
-        return 0
-    current_apk_names = {str(a.get("name", "")) for a in assets}
+        return 1 if apk_failures else 0
+    current_apk_names = {str(a.get("name", "")) for a in assets} - deleted_names
     stale_sidecars = []
     for asset in sha_assets:
         name = str(asset.get("name", ""))
@@ -267,7 +276,7 @@ def main() -> int:
         stale_sidecars.append(asset)
     if not stale_sidecars:
         print("No orphaned .sha256 sidecars found.")
-        return 0
+        return 1 if apk_failures else 0
     print(f"Found {len(stale_sidecars)} orphaned .sha256 sidecar(s) to remove:")
     sidecar_deleted = 0
     for asset in stale_sidecars:
@@ -283,7 +292,7 @@ def main() -> int:
                 sidecar_deleted += 1
     print(f"Done. {'would delete' if args.dry_run else 'deleted'} "
           f"{len(stale_sidecars) if args.dry_run else sidecar_deleted} orphaned sidecar(s).")
-    return 0
+    return 1 if apk_failures else 0
 
 
 if __name__ == "__main__":
