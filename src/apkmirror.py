@@ -125,8 +125,7 @@ def _cf_get(url, **kwargs):
         try:
             rendered = _via_trawl()
             if rendered:
-                if label == "trawl":
-                    _use_trawl = True
+                _use_trawl = True
                 return rendered
         except Exception as exc:
             logging.debug("APKMirror browser-service fallback failed: %s", exc)
