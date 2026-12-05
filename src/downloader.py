@@ -93,10 +93,18 @@ def get_rejected_abis() -> set[str]:
 
 def download_resource(url: str, name: str = None) -> Path:
     last_error = None
+    # APKMirror's download.php requires the download page as Referer (a real
+    # browser click always sends it); without it the file request 403s.
+    # The referer is stashed by src.apkmirror when it extracts the link.
+    headers: dict[str, str] = {}
+    if "apkmirror.com" in url and "download.php" in url:
+        referer = getattr(apkmirror, "_last_download_page_url", None)
+        if referer:
+            headers["Referer"] = referer
     for attempt in range(2):
         filepath = Path(name) if name else None
         try:
-            res = session.get(url, stream=True, timeout=180)
+            res = session.get(url, stream=True, timeout=180, headers=headers)
             res.raise_for_status()
             final_url = res.url
 
@@ -119,6 +127,15 @@ def download_resource(url: str, name: str = None) -> Path:
             return filepath
         except Exception as e:
             last_error = e
+            # Log a snippet of the failure body so a 403 can be told apart:
+            # a Cloudflare challenge page vs APKMirror's own 403.
+            resp = getattr(e, "response", None)
+            if resp is not None:
+                try:
+                    body = resp.text[:300].replace("\n", " ")
+                    logging.warning(f"Download failure body for {url}: {body}")
+                except Exception:
+                    pass
             if filepath and filepath.exists():
                 filepath.unlink(missing_ok=True)
             if attempt == 0:
