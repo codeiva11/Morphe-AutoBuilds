@@ -523,6 +523,26 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str:
         # Patch succeeded -> cleanup input and sign.
         input_apk.unlink(missing_ok=True)
 
+        # Post-build ABI guard: the download-time check reads a bundle's
+        # split NAMES, but a split can exist without carrying any native
+        # libraries for that ABI (observed 2026-12-08: Instagram 456's
+        # .apkm passed the download check via a config.armeabi_v7a.apk
+        # split name, yet the merged APK had arm64-v8a libs only and
+        # shipped as "universal"). Never ship a build under an
+        # architecture its finished APK provably lacks: discard it so the
+        # caller falls back to the next ABI and names the build honestly.
+        # An APK with no native libs at all still passes (noarch apps).
+        final_abis = utils.download_abis(output_apk)
+        required = utils.required_abis_for_arch(arch)
+        if final_abis and not required <= final_abis:
+            logging.error(
+                f"Built APK for {app_name} {arch} provides ABIs "
+                f"{sorted(final_abis)}, which do not cover {arch}; "
+                f"discarding so the fallback builds the honest ABI"
+            )
+            output_apk.unlink(missing_ok=True)
+            return None
+
         # Architecture-specific stripping on the patched APK prior to signing.
         if arch != "universal":
             logging.info(f"Stripping unused architectures for {arch}...")
