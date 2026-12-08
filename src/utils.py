@@ -849,9 +849,22 @@ def download_abis(path: Path) -> set[str]:
 
 
 def required_abis_for_arch(arch: str | None) -> set[str]:
-    """Return the native ABI set required for a target build architecture."""
+    """Return the native ABI set required for a target build architecture.
+
+    "universal" in this pipeline means "all ARM ABIs" (the builder strips
+    x86/x86_64 even from universal builds), so a universal build must
+    provably contain BOTH arm64-v8a and armeabi-v7a native libraries.
+    Requiring only arm64-v8a let an arm64-only mirror download pass as
+    "universal" (observed 2026-12-08: Instagram + Prime Video shipped as
+    universal with arm64-only libs after APKMirror was Cloudflare-blocked
+    and a fallback mirror served an arm64-only APK). A download that fails
+    this check is rejected and the builder falls back to the correctly
+    named arm64-v8a build instead of shipping a mislabelled universal.
+    """
     normalized = (arch or "universal").strip() or "universal"
-    if normalized in ("universal", "noarch"):
+    if normalized == "universal":
+        return {"arm64-v8a", "armeabi-v7a"}
+    if normalized == "noarch":
         return {"arm64-v8a"}
     return {normalized}
 
