@@ -1,48 +1,48 @@
 {
-  "patch_list": [
-    {
-      "app_name": "youtube",
-      "source": "morphe"
-    },
-    {
-      "app_name": "instagram",
-      "source": "piko"
-    },
-    {
-      "app_name": "prime-video",
-      "source": "semicoloncolonel"
-    },
-    {
-      "app_name": "proton-mail",
-      "source": "hxreborn"
-    },
-    {
-      "app_name": "proton-vpn",
-      "source": "hxreborn"
-    },
-    {
-      "app_name": "x-new",
-      "source": "piko-dev"
-    },
-    {
-      "app_name": "pixel-camera",
-      "source": "pixelcamera"
-    },
-    {
-      "app_name": "chatgpt",
-      "source": "loki"
-    },
-    {
-      "app_name": "whatsapp",
-      "source": "mightymich"
-    },
-    {
-      "app_name": "sonyliv",
-      "source": "chiggi"
-    },
-    {
-      "app_name": "jiohotstar",
-      "source": "chiggi"
-    }
-  ]
+    "patch_list": [
+        {
+            "app_name": "youtube",
+            "source": "morphe"
+        },
+        {
+            "app_name": "instagram",
+            "source": "piko"
+        },
+        {
+            "app_name": "prime-video",
+            "source": "semicoloncolonel"
+        },
+        {
+            "app_name": "proton-mail",
+            "source": "hxreborn"
+        },
+        {
+            "app_name": "proton-vpn",
+            "source": "hxreborn"
+        },
+        {
+            "app_name": "x-new",
+            "source": "piko-dev"
+        },
+        {
+            "app_name": "pixel-camera",
+            "source": "pixelcamera"
+        },
+        {
+            "app_name": "chatgpt",
+            "source": "loki"
+        },
+        {
+            "app_name": "whatsapp",
+            "source": "mightymich"
+        },
+        {
+            "app_name": "sonyliv",
+            "source": "chiggi"
+        },
+        {
+            "app_name": "jiohotstar",
+            "source": "chiggi"
+        }
+    ]
 }
