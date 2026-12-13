@@ -1,0 +1,9 @@
+{
+    "org": "jiostar-india-private-limited",
+    "name": "hotstar-2",
+    "type": "BUNDLE",
+    "arch": "universal",
+    "dpi": "120-640dpi",
+    "package": "in.startv.hotstar",
+    "version": ""
+}

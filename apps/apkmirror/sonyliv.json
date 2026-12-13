@@ -1,0 +1,9 @@
+{
+    "org": "sony-pictures-networks-india-private-limited",
+    "name": "sonyliv-live-tv-sports-movies",
+    "type": "APK",
+    "arch": "universal",
+    "dpi": "120-640dpi",
+    "package": "com.sonyliv",
+    "version": ""
+}

@@ -1,0 +1,9 @@
+{
+    "org": "openai",
+    "name": "chatgpt",
+    "type": "BUNDLE",
+    "arch": "arm64-v8a + armeabi-v7a",
+    "dpi": "120-640dpi",
+    "package": "com.openai.chatgpt",
+    "version": ""
+}

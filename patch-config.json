@@ -27,6 +27,22 @@
     {
       "app_name": "pixel-camera",
       "source": "pixelcamera"
+    },
+    {
+      "app_name": "chatgpt",
+      "source": "loki"
+    },
+    {
+      "app_name": "whatsapp",
+      "source": "mightymich"
+    },
+    {
+      "app_name": "sonyliv",
+      "source": "chiggi"
+    },
+    {
+      "app_name": "jiohotstar",
+      "source": "chiggi"
     }
   ]
 }

@@ -2,31 +2,53 @@
   {
     "app_name": "cake",
     "source": "custom-patches",
-    "arches": ["arm64-v8a", "armeabi-v7a"]
+    "arches": [
+      "arm64-v8a",
+      "armeabi-v7a"
+    ]
   },
-    {
+  {
     "app_name": "instagram",
     "source": "piko",
-    "arches": ["universal"]
+    "arches": [
+      "universal"
+    ]
   },
   {
     "app_name": "phone",
     "source": "taknok",
-    "arches": ["arm64-v8a", "armeabi-v7a"]
+    "arches": [
+      "arm64-v8a",
+      "armeabi-v7a"
+    ]
   },
   {
     "app_name": "pokecardex",
     "source": "almewty",
-    "arches": ["arm64-v8a"]
+    "arches": [
+      "arm64-v8a"
+    ]
   },
   {
     "app_name": "messenger",
     "source": "revanced",
-    "arches": ["arm64-v8a", "armeabi-v7a"]
+    "arches": [
+      "arm64-v8a",
+      "armeabi-v7a"
+    ]
   },
   {
     "app_name": "pixel-camera",
     "source": "pixelcamera",
-    "arches": ["arm64-v8a"]
+    "arches": [
+      "arm64-v8a"
+    ]
+  },
+  {
+    "app_name": "whatsapp",
+    "source": "mightymich",
+    "arches": [
+      "arm64-v8a"
+    ]
   }
 ]
