@@ -1,9 +1,10 @@
 {
     "org": "sony-pictures-networks-india-private-limited",
-    "name": "sonyliv-live-tv-sports-movies",
-    "type": "APK",
+    "name": "sonyliv-originals-hollywood-live-sportstv-show-android-tv",
+    "release_prefix": "sony-liv-sports-entmt-android-tv",
+    "type": "BUNDLE",
     "arch": "universal",
-    "dpi": "120-640dpi",
+    "dpi": "nodpi",
     "package": "com.sonyliv",
     "version": ""
 }
