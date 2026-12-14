@@ -347,10 +347,10 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str:
     )
 
     # Patch selections for the second bundle (Sunil's morphe-patches, applied
-    # below to every app whose source is another bundle). For example,
-    # patches/whatsapp-morphe.txt enables the universal "Clone app" patch so
-    # WhatsApp installs alongside the official app instead of colliding with
-    # its package name and different signing key.
+    # below to every app whose source is another bundle), read from
+    # patches/<app>-morphe.txt when present. Note: cloning WhatsApp this way
+    # was tried and reverted -- the renamed package crashes on startup, as
+    # the MightyMichs author warns, so WhatsApp ships as com.whatsapp.
     morphe_exclude_patches: list[str] = []
     morphe_include_patches: list[str] = []
     if source != "morphe":
