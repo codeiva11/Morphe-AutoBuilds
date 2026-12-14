@@ -313,29 +313,50 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str:
     if candidates and version in candidates:
         versions_to_try += [v for v in candidates if v != version]
 
-    exclude_patches = []
-    include_patches = []
+    def parse_patch_selection(patches_path: Path) -> tuple[list[str], list[str]]:
+        """Parse a patches/<app>-<source>.txt selection file.
 
-    patches_path = Path("patches") / f"{app_name}-{source}.txt"
-    if patches_path.exists():
-        with patches_path.open('r') as patches_file:
-            for line in patches_file:
-                line = line.strip()
-                if line.startswith('-'):
-                    exclude_patches.extend(["-d", line[1:].strip()])
-                elif line.startswith('+'):
-                    # Inline patch options: + Patch name {key=value, key2=value2}
-                    # become: -e "Patch name" -Okey=value -Okey2=value2
-                    name_opts = line[1:].strip()
-                    opts: list[str] = []
-                    if "{" in name_opts and name_opts.rstrip().endswith("}"):
-                        name_part, opts_part = name_opts.split("{", 1)
-                        name_opts = name_part.strip()
-                        for opt in opts_part.rstrip("}").split(","):
-                            opt = opt.strip()
-                            if opt:
-                                opts.append(f"-O{opt}")
-                    include_patches.extend(["-e", name_opts, *opts])
+        Lines starting with '-' disable a patch, lines starting with '+'
+        enable one, with optional inline options:
+        + Patch name {key=value, key2=value2}
+        becomes: -e "Patch name" -Okey=value -Okey2=value2
+        """
+        exclude: list[str] = []
+        include: list[str] = []
+        if patches_path.exists():
+            with patches_path.open('r') as patches_file:
+                for line in patches_file:
+                    line = line.strip()
+                    if line.startswith('-'):
+                        exclude.extend(["-d", line[1:].strip()])
+                    elif line.startswith('+'):
+                        name_opts = line[1:].strip()
+                        opts: list[str] = []
+                        if "{" in name_opts and name_opts.rstrip().endswith("}"):
+                            name_part, opts_part = name_opts.split("{", 1)
+                            name_opts = name_part.strip()
+                            for opt in opts_part.rstrip("}").split(","):
+                                opt = opt.strip()
+                                if opt:
+                                    opts.append(f"-O{opt}")
+                        include.extend(["-e", name_opts, *opts])
+        return exclude, include
+
+    exclude_patches, include_patches = parse_patch_selection(
+        Path("patches") / f"{app_name}-{source}.txt"
+    )
+
+    # Patch selections for the second bundle (Sunil's morphe-patches, applied
+    # below to every app whose source is another bundle). For example,
+    # patches/whatsapp-morphe.txt enables the universal "Clone app" patch so
+    # WhatsApp installs alongside the official app instead of colliding with
+    # its package name and different signing key.
+    morphe_exclude_patches: list[str] = []
+    morphe_include_patches: list[str] = []
+    if source != "morphe":
+        morphe_exclude_patches, morphe_include_patches = parse_patch_selection(
+            Path("patches") / f"{app_name}-morphe.txt"
+        )
 
     # For apps whose source bundle is not Sunil's morphe-patches, fetch it as a
     # second patch bundle so the in-app update checker (which lives only in his
@@ -468,6 +489,7 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str:
                     morphe_cmd += [
                         "--patches", str(morphe_patches),
                         "-e", "Enable in-app update checker",
+                        *morphe_exclude_patches, *morphe_include_patches,
                     ]
                 morphe_cmd += [
                     "--continue-on-error",
