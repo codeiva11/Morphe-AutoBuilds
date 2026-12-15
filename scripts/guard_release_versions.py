@@ -21,9 +21,14 @@ For every built APK in ./release-apks/, compare its version against the
 newest asset of the same identity (app+arch+flavor/channel) already on the
 'latest' release. If the built version is STRICTLY OLDER than the released
 one, the build is a mirror-fallback downgrade: remove the built APK and its
-.sha256 sidecar from ./release-apks/ and drop its build record from
-./all-records/ so the manifest and the keep-set never reference it. The
-release then keeps the newer version it already had.
+.sha256 sidecar from ./release-apks/ and RETARGET its build record in
+./all-records/ at the released asset (apk = released asset name,
+resolved_version = released version). The release then keeps the newer
+version it already had, and merge_manifest.py still writes a manifest entry
+for the app -- pointing at the APK actually on the release, with the
+pending source signature promoted. (Deleting the record instead left the
+app with NO manifest entry at all whenever the planning baseline had none,
+e.g. YouTube: released v21.30.216 APK present, manifest entry missing.)
 
 Rules:
 - built > released   -> keep (upgrade)
@@ -106,25 +111,33 @@ def fetch_release_apk_names(owner: str, repo: str, tag: str):
     return None
 
 
-def drop_build_records(blocked_apk: str) -> list:
-    """Delete every per-build record JSON under ./all-records/ whose 'apk'
-    field names the blocked APK, so merge_manifest.py never records the
-    downgraded version in manifest.json. Returns the removed record paths."""
-    removed = []
+def retarget_build_records(blocked_apk: str, released_apk: str,
+                           released_version: str) -> list:
+    """Point every per-build record JSON under ./all-records/ whose 'apk'
+    field names the blocked (downgraded) APK at the asset already on the
+    release instead: apk = released asset name, resolved_version = released
+    version. merge_manifest.py then keeps a manifest entry for the app that
+    references the APK actually being kept (and promotes its
+    pending_source_sig), rather than the entry vanishing entirely.
+    Returns the rewritten record paths."""
+    rewritten = []
     if not ALL_RECORDS_DIR.is_dir():
-        return removed
+        return rewritten
     for record_path in ALL_RECORDS_DIR.rglob("*.json"):
         try:
             record = json.loads(record_path.read_text(encoding="utf-8"))
         except Exception:  # noqa: BLE001 - a bad record is not the guard's problem
             continue
         if isinstance(record, dict) and str(record.get("apk", "")) == blocked_apk:
+            record["apk"] = released_apk
+            record["resolved_version"] = released_version
             try:
-                record_path.unlink()
-                removed.append(str(record_path))
+                record_path.write_text(
+                    json.dumps(record, indent=2), encoding="utf-8")
+                rewritten.append(str(record_path))
             except OSError as e:
-                print(f"  ⚠️  could not remove build record {record_path}: {e}")
-    return removed
+                print(f"  ⚠️  could not rewrite build record {record_path}: {e}")
+    return rewritten
 
 
 def main() -> int:
@@ -191,7 +204,7 @@ def _guard() -> int:
         if cmp < 0:
             print(f"  🚫 {name} (v{version}) is OLDER than released "
                   f"{rel[2]} (v{rel[1]}) — BLOCKING this downgrade.")
-            blocked.append(name)
+            blocked.append((name, rel[2], rel[1]))
         elif cmp == 0:
             print(f"  ✅ {name} (v{version}): same as released — keeping.")
             kept.append(name)
@@ -200,7 +213,7 @@ def _guard() -> int:
                   f"{rel[2]} (v{rel[1]}) — keeping (upgrade).")
             kept.append(name)
 
-    for name in blocked:
+    for name, released_name, released_version in blocked:
         apk_path = RELEASE_APKS_DIR / name
         sidecar = RELEASE_APKS_DIR / f"{name}.sha256"
         try:
@@ -214,13 +227,15 @@ def _guard() -> int:
                 print(f"  🗑️  removed its sidecar: {sidecar.name}")
         except OSError as e:
             print(f"  ⚠️  could not remove {sidecar.name}: {e}", file=sys.stderr)
-        removed_records = drop_build_records(name)
-        for rec in removed_records:
-            print(f"  🗑️  removed build record: {rec}")
+        rewritten_records = retarget_build_records(
+            name, released_name, released_version)
+        for rec in rewritten_records:
+            print(f"  📝 retargeted build record to released "
+                  f"{released_name} (v{released_version}): {rec}")
 
     print(f"🛡️  guard summary: kept {len(kept)} APK(s), "
           f"blocked {len(blocked)} downgrade(s)"
-          + (f": {', '.join(blocked)}" if blocked else "."))
+          + (f": {', '.join(b[0] for b in blocked)}" if blocked else "."))
     if blocked:
         print("    The release keeps the newer version(s) it already had; "
               "re-run the workflow (or wait for the next daily run) for the "

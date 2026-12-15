@@ -763,8 +763,19 @@ def fetch_existing_manifest() -> Optional[dict]:
         except Exception as e:
             logging.warning(f"Bad manifest.json: {e}")
             return None
-    rc, _, err = run_gh(["release", "download", RELEASE_TAG,
-                         "--pattern", MANIFEST_NAME, "--clobber"])
+    args = ["release", "download", RELEASE_TAG,
+            "--pattern", MANIFEST_NAME, "--clobber"]
+    repo = _get_repo_owner_name()
+    if repo:
+        # Explicit --repo is REQUIRED here: the check-updates job adds an
+        # 'upstream' git remote (the fork parent) before the planner runs,
+        # and the gh CLI resolves its default repo preferring the 'upstream'
+        # remote. Upstream has no 'latest' release, so without --repo this
+        # download 404s ("release not found"), the planner concludes there
+        # is no manifest, and EVERY run falls back to a full rebuild of the
+        # whole catalog -- incremental planning never engages.
+        args += ["--repo", f"{repo[0]}/{repo[1]}"]
+    rc, _, err = run_gh(args)
     if rc != 0:
         msg = err.strip()[:120]
         logging.info(f"No existing '{MANIFEST_NAME}' on '{RELEASE_TAG}' ({msg})")
@@ -808,7 +819,13 @@ def fetch_existing_apk_names() -> List[str]:
                 names = [ln.strip() for ln in out.splitlines() if ln.strip()]
                 return [n for n in names if n.endswith(".apk")]
 
-    rc, out, _ = run_gh(["release", "view", RELEASE_TAG, "--json", "assets"])
+    # Same explicit --repo as fetch_existing_manifest(): without it gh may
+    # resolve the 'upstream' remote (no 'latest' release there) instead of
+    # this repo.
+    view_args = ["release", "view", RELEASE_TAG, "--json", "assets"]
+    if repo:
+        view_args += ["--repo", f"{repo[0]}/{repo[1]}"]
+    rc, out, _ = run_gh(view_args)
     if rc != 0:
         return []
     try:

@@ -12,7 +12,9 @@ Run with: python tests/test_update_planner.py
 """
 
 import importlib.util
+import os
 import sys
+import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -96,6 +98,79 @@ def test_patch_source_change_triggers_rebuild():
 def test_new_app_entry_triggers_rebuild():
     build, _, _ = _plan(_entry(apk="", built=""), store_latest="1.0", current_sig="sig-1")
     assert build == [{"app_name": "app", "source": "src"}]
+
+
+def test_fetch_existing_manifest_passes_explicit_repo():
+    """gh must not resolve the 'upstream' remote (no 'latest' release there):
+    the manifest download has to carry --repo from GITHUB_REPOSITORY, else it
+    404s and every run falls back to a full rebuild."""
+    calls = []
+
+    def fake_run_gh(args, timeout=120):
+        calls.append(list(args))
+        return 1, "", "release not found"
+
+    with tempfile.TemporaryDirectory() as td:
+        cwd = os.getcwd()
+        os.chdir(td)
+        try:
+            with mock.patch.dict(
+                    os.environ,
+                    {"GITHUB_REPOSITORY": "codeiva11/Morphe-AutoBuilds"}), \
+                 mock.patch.object(planner, "run_gh", fake_run_gh):
+                os.environ.pop("MORPHE_PLATFORM", None)
+                assert planner.fetch_existing_manifest() is None
+        finally:
+            os.chdir(cwd)
+    assert len(calls) == 1
+    assert calls[0][:2] == ["release", "download"]
+    assert "--repo" in calls[0], f"missing --repo in {calls[0]}"
+    assert calls[0][calls[0].index("--repo") + 1] == "codeiva11/Morphe-AutoBuilds"
+
+
+def test_fetch_existing_manifest_omits_repo_without_env():
+    calls = []
+
+    def fake_run_gh(args, timeout=120):
+        calls.append(list(args))
+        return 1, "", "release not found"
+
+    with tempfile.TemporaryDirectory() as td:
+        cwd = os.getcwd()
+        os.chdir(td)
+        try:
+            with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": ""}), \
+                 mock.patch.object(planner, "run_gh", fake_run_gh):
+                os.environ.pop("MORPHE_PLATFORM", None)
+                assert planner.fetch_existing_manifest() is None
+        finally:
+            os.chdir(cwd)
+    assert len(calls) == 1
+    assert "--repo" not in calls[0]
+
+
+def test_fetch_existing_apk_names_fallback_passes_explicit_repo():
+    """The `gh release view` fallback needs the same explicit --repo."""
+    calls = []
+
+    def fake_run_gh(args, timeout=120):
+        calls.append(list(args))
+        if args[:1] == ["api"]:
+            return 1, "", "boom"  # force the release-view fallback
+        return 0, '{"assets": [{"name": "app-universal-src-v1.0.apk"}]}', ""
+
+    with mock.patch.dict(
+            os.environ,
+            {"GITHUB_REPOSITORY": "codeiva11/Morphe-AutoBuilds"}), \
+         mock.patch.object(planner, "run_gh", fake_run_gh):
+        os.environ.pop("MORPHE_PLATFORM", None)
+        names = planner.fetch_existing_apk_names()
+    assert names == ["app-universal-src-v1.0.apk"]
+    view_calls = [c for c in calls if c[:2] == ["release", "view"]]
+    assert len(view_calls) == 1
+    assert "--repo" in view_calls[0], f"missing --repo in {view_calls[0]}"
+    assert view_calls[0][view_calls[0].index("--repo") + 1] == \
+        "codeiva11/Morphe-AutoBuilds"
 
 
 def main():
