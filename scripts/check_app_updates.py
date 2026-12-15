@@ -931,12 +931,41 @@ def _is_newer_version(candidate: str, reference: str) -> bool:
 
 
 
+def _populated_sibling_entry(old_entries: dict, app: str, src: str,
+                             exclude_arch: str) -> Tuple[Optional[str], Optional[dict]]:
+    """Find a populated manifest entry for (app, src) under a different arch.
+
+    The matrix arch comes from arch-config.json (default 'universal'), but the
+    builder sometimes ships an arch-specific APK instead (e.g. the only
+    downloadable variant is arm64-v8a), and record_build.py records the arch
+    from the APK filename. The manifest then holds BOTH the planner's empty
+    'universal' skeleton and the real 'arm64-v8a' record. Planning against the
+    skeleton (no apk / built_version / source_sig) rebuilds the app on every
+    run and the skeleton is regenerated forever, because the build record
+    lands on the sibling key and never fills the skeleton.
+    """
+    prefix = f"{app}|{src}|"
+    for key in sorted(old_entries):
+        if not key.startswith(prefix) or key == make_manifest_key(app, src, exclude_arch):
+            continue
+        entry = old_entries[key]
+        if isinstance(entry, dict) and entry.get("apk") and entry.get("built_version"):
+            return key, entry
+    return None, None
+
+
 def plan_incremental(full_matrix: List[dict], old_manifest: Optional[dict],
                      existing_apks: List[str]) -> Tuple[List[dict], List[str], dict]:
     """Decide which entries need rebuilding.
     Returns (build_matrix, carry_over_apks, new_manifest_entries)."""
     old_entries = (old_manifest or {}).get("entries", {}) if isinstance(old_manifest, dict) else {}
     existing_apk_set = set(existing_apks)
+    # Arches the matrix itself plans per (app, source); a populated sibling
+    # under one of these has its own matrix entry and must not be adopted
+    # into another arch's slot (that would collapse a multi-arch pair).
+    matrix_arches: Dict[Tuple[str, str], set] = {}
+    for e in full_matrix:
+        matrix_arches.setdefault((e["app_name"], e["source"]), set()).add(e["arch"])
 
     build_matrix: List[dict] = []
     carry_over: List[str] = []
@@ -951,6 +980,23 @@ def plan_incremental(full_matrix: List[dict], old_manifest: Optional[dict],
         cur_app_ver = load_app_config_version(app)            # '' if 'latest'
         cur_src_sig = get_source_signature(src)
         old = old_entries.get(mkey)
+        if not (old or {}).get("apk"):
+            # Empty skeleton (or no entry) for the planned arch: if the real
+            # build was recorded under a different arch, plan against that
+            # populated sibling and key the new entry by its arch, so the
+            # skeleton is dropped instead of regenerated. Only for pairs the
+            # matrix plans as a single arch, and only when the sibling arch
+            # is not itself planned.
+            sib_key, sib = _populated_sibling_entry(old_entries, app, src, arch)
+            if sib is not None and len(matrix_arches.get((app, src), ())) == 1 \
+                    and sib.get("arch") not in matrix_arches.get((app, src), ()):
+                logging.info(
+                    f"  {app}/{src}: planned arch {arch!r} has no built APK; "
+                    f"adopting populated sibling {sib_key!r}"
+                )
+                arch = sib.get("arch") or arch
+                mkey = sib_key
+                old = sib
         old_src_sig = _without_tool_segments((old or {}).get("source_sig", ""))
         cur_src_sig = _without_tool_segments(cur_src_sig, keep_policy_parts=True)
         if old and old_src_sig and _is_unreliable_source_sig(cur_src_sig):
@@ -1136,8 +1182,18 @@ def plan_incremental(full_matrix: List[dict], old_manifest: Optional[dict],
     # (temporarily excluded). Their APKs remain in the release; don't drop them.
     for mkey, old_entry in old_entries.items():
         if mkey not in new_entries:
+            if not old_entry.get('apk'):
+                # Empty skeleton superseded by a populated sibling entry for
+                # the same (app, source): drop it, or it is carried forever
+                # and (via the planner) forces a rebuild on every run.
+                prefix = mkey.rsplit('|', 1)[0] + '|'
+                if any(k.startswith(prefix) and e.get('apk')
+                       for k, e in new_entries.items()):
+                    logging.info(f"  drop empty manifest skeleton {mkey}")
+                    continue
             new_entries[mkey] = old_entry
-            if old_entry.get('apk'):
+            if old_entry.get('apk') and \
+                    (old_entry.get('app_name'), old_entry.get('source')) not in rebuilding_pairs:
                 filtered_carry.append(old_entry['apk'])
 
     return deduped, filtered_carry, new_entries

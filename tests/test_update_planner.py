@@ -173,6 +173,60 @@ def test_fetch_existing_apk_names_fallback_passes_explicit_repo():
         "codeiva11/Morphe-AutoBuilds"
 
 
+def _plan_manifest(entries, current_sig="sig-1", config_version=""):
+    matrix = [{"app_name": "app", "source": "src", "arch": "universal"}]
+    apks = [e["apk"] for e in entries.values() if e.get("apk")]
+    with mock.patch.object(planner, "load_app_config_version", lambda app: config_version), \
+         mock.patch.object(planner, "get_source_signature", lambda src: current_sig), \
+         mock.patch.object(planner, "fetch_recommended_version", lambda app, src: ""), \
+         mock.patch.object(planner, "fetch_latest_app_version", lambda app: ""):
+        return planner.plan_incremental(matrix, {"entries": entries}, apks)
+
+
+def _sibling_entries(sibling_sig="sig-1"):
+    """Empty 'universal' skeleton + populated 'arm64-v8a' record, as published
+    for instagram/prime-video/jiohotstar (planned universal, shipped arm64)."""
+    skeleton = _entry(apk="", built="", sig="")
+    sibling = _entry(apk="app-arm64-v8a-src-v1.0.apk", built="1.0", sig=sibling_sig)
+    sibling["arch"] = "arm64-v8a"
+    return {"app|src|universal": skeleton, "app|src|arm64-v8a": sibling}
+
+
+def test_empty_universal_skeleton_adopts_populated_sibling_and_carries():
+    build, carry, entries = _plan_manifest(_sibling_entries())
+    assert build == [], "unchanged app must not rebuild over an empty skeleton"
+    assert carry == ["app-arm64-v8a-src-v1.0.apk"]
+    assert sorted(entries) == ["app|src|arm64-v8a"], \
+        "empty skeleton must be dropped, populated entry kept"
+
+
+def test_sibling_without_signature_rebuilds_once_and_stamps_pending():
+    # Real published state: the arm64 record's source_sig was never stamped
+    # (the pending sig sat on the universal skeleton). One rebuild stamps it;
+    # the entry is keyed by the sibling arch so the next run can carry.
+    build, carry, entries = _plan_manifest(_sibling_entries(sibling_sig=""))
+    assert build == [{"app_name": "app", "source": "src"}]
+    assert carry == []
+    assert sorted(entries) == ["app|src|arm64-v8a"]
+    assert entries["app|src|arm64-v8a"]["pending_source_sig"] == "sig-1"
+
+
+def test_merge_prunes_empty_skeleton_and_transfers_pending_sig():
+    spec = importlib.util.spec_from_file_location(
+        "merge_manifest_for_tests", ROOT / "scripts" / "merge_manifest.py")
+    merge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(merge)
+    entries = _sibling_entries(sibling_sig="")
+    entries["app|src|universal"]["pending_source_sig"] = "sig-1"
+    dropped = merge.prune_empty_skeletons(entries, {"app|src|arm64-v8a"})
+    assert dropped == ["app|src|universal"]
+    assert entries["app|src|arm64-v8a"]["source_sig"] == "sig-1"
+    # A skeleton with no populated sibling is kept (nothing supersedes it).
+    lonely = {"app|src|universal": _entry(apk="", built="", sig="")}
+    assert merge.prune_empty_skeletons(lonely) == []
+    assert sorted(lonely) == ["app|src|universal"]
+
+
 def main():
     tests = [
         value
