@@ -36,24 +36,32 @@ planner = _load_planner()
 
 
 def _entry(apk="app-universal-src-v1.0.apk", built="1.0", sig="sig-1",
-           agnostic=False, config_version=""):
+           agnostic=False, config_version="", build_sig="cfg-1"):
     return {
         "app_name": "app",
         "source": "src",
         "arch": "universal",
         "config_version": config_version,
         "source_sig": sig,
+        "build_config_sig": build_sig,
         "apk": apk,
         "built_version": built,
         "version_agnostic": agnostic,
     }
 
 
-def _plan(entry, store_latest="2.0", recommended="", current_sig="sig-1"):
+def _plan(entry, store_latest="2.0", recommended="", current_sig="sig-1",
+          current_build_sig=None, has_morphe_selection=False):
+    if current_build_sig is None:
+        current_build_sig = entry.get("build_config_sig", "cfg-1")
     matrix = [{"app_name": "app", "source": "src", "arch": "universal"}]
     manifest = {"entries": {"app|src|universal": entry}}
     with mock.patch.object(planner, "load_app_config_version", lambda app: entry["config_version"]), \
          mock.patch.object(planner, "get_source_signature", lambda src: current_sig), \
+         mock.patch.object(planner, "get_build_config_signature",
+                           lambda app, src: current_build_sig), \
+         mock.patch.object(planner, "_has_morphe_selection",
+                           lambda app, src: has_morphe_selection), \
          mock.patch.object(planner, "fetch_recommended_version", lambda app, src: recommended), \
          mock.patch.object(planner, "fetch_latest_app_version", lambda app: store_latest):
         return planner.plan_incremental(matrix, manifest, [entry["apk"]])
@@ -178,6 +186,10 @@ def _plan_manifest(entries, current_sig="sig-1", config_version=""):
     apks = [e["apk"] for e in entries.values() if e.get("apk")]
     with mock.patch.object(planner, "load_app_config_version", lambda app: config_version), \
          mock.patch.object(planner, "get_source_signature", lambda src: current_sig), \
+         mock.patch.object(planner, "get_build_config_signature",
+                           lambda app, src: "cfg-1"), \
+         mock.patch.object(planner, "_has_morphe_selection",
+                           lambda app, src: False), \
          mock.patch.object(planner, "fetch_recommended_version", lambda app, src: ""), \
          mock.patch.object(planner, "fetch_latest_app_version", lambda app: ""):
         return planner.plan_incremental(matrix, {"entries": entries}, apks)
@@ -218,13 +230,73 @@ def test_merge_prunes_empty_skeleton_and_transfers_pending_sig():
     spec.loader.exec_module(merge)
     entries = _sibling_entries(sibling_sig="")
     entries["app|src|universal"]["pending_source_sig"] = "sig-1"
+    entries["app|src|universal"]["pending_build_config_sig"] = "cfg-2"
+    entries["app|src|arm64-v8a"]["build_config_sig"] = ""
     dropped = merge.prune_empty_skeletons(entries, {"app|src|arm64-v8a"})
     assert dropped == ["app|src|universal"]
     assert entries["app|src|arm64-v8a"]["source_sig"] == "sig-1"
+    assert entries["app|src|arm64-v8a"]["build_config_sig"] == "cfg-2"
     # A skeleton with no populated sibling is kept (nothing supersedes it).
     lonely = {"app|src|universal": _entry(apk="", built="", sig="")}
     assert merge.prune_empty_skeletons(lonely) == []
     assert sorted(lonely) == ["app|src|universal"]
+
+
+def test_build_config_change_triggers_rebuild_and_stamps_pending():
+    # Adding/editing a local patch selection (or a new second bundle) must
+    # rebuild even when the primary patch source is unchanged; the old
+    # signature stays until the build succeeds.
+    build, carry, entries = _plan(
+        _entry(agnostic=False), store_latest="1.0", current_build_sig="cfg-2")
+    assert build == [{"app_name": "app", "source": "src"}]
+    assert carry == []
+    entry = entries["app|src|universal"]
+    assert entry["build_config_sig"] == "cfg-1"
+    assert entry["pending_build_config_sig"] == "cfg-2"
+
+
+def test_legacy_entry_with_new_morphe_selection_rebuilds_once():
+    # Manifest written before build_config_sig existed + a new
+    # patches/<app>-morphe.txt (e.g. cloning JioHotstar): the shipped APK
+    # predates the selection, so rebuild once and stamp the signature.
+    legacy = _entry(agnostic=False, build_sig="")
+    build, carry, entries = _plan(
+        legacy, store_latest="1.0", current_build_sig="cfg-2",
+        has_morphe_selection=True)
+    assert build == [{"app_name": "app", "source": "src"}]
+    assert carry == []
+    assert entries["app|src|universal"]["pending_build_config_sig"] == "cfg-2"
+
+
+def test_legacy_entry_without_selection_adopts_build_config_sig():
+    # No selection file: adopting the new field must not rebuild the whole
+    # catalog; the current signature is recorded on carry.
+    legacy = _entry(agnostic=False, build_sig="")
+    build, carry, entries = _plan(
+        legacy, store_latest="1.0", current_build_sig="cfg-2",
+        has_morphe_selection=False)
+    assert build == []
+    assert carry == ["app-universal-src-v1.0.apk"]
+    assert entries["app|src|universal"]["build_config_sig"] == "cfg-2"
+
+
+def test_build_config_signature_hashes_selection_and_second_bundle():
+    with tempfile.TemporaryDirectory() as td:
+        patches = Path(td)
+        (patches / "app-morphe.txt").write_text(
+            "+ Clone app {packageName=com.example.morphe}\n")
+        planner._build_config_sig_cache.clear()
+        with mock.patch.object(planner, "PATCHES_DIR", patches), \
+             mock.patch.object(planner, "fetch_repo_signature",
+                               lambda user, repo, tag: "bundle-1"):
+            sig1 = planner.get_build_config_signature("app", "src")
+            planner._build_config_sig_cache.clear()
+            (patches / "app-morphe.txt").write_text(
+                "+ Clone app {packageName=com.example.other}\n")
+            sig2 = planner.get_build_config_signature("app", "src")
+        assert sig1 != sig2, "selection content must change the signature"
+        assert "morphe-bundle:bundle-1" in sig1
+        planner._build_config_sig_cache.clear()
 
 
 def main():

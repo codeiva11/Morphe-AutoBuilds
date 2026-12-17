@@ -30,6 +30,7 @@ import logging
 import importlib
 import subprocess
 import traceback
+import hashlib
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
 
@@ -44,6 +45,7 @@ PATCH_CONFIG = REPO_ROOT / "patch-config.json"
 ARCH_CONFIG = REPO_ROOT / "arch-config.json"
 SOURCES_DIR = REPO_ROOT / "sources"
 APPS_DIR = REPO_ROOT / "apps"
+PATCHES_DIR = REPO_ROOT / "patches"
 
 MANIFEST_NAME = "manifest.json"
 RELEASE_TAG = "latest"
@@ -589,6 +591,61 @@ def get_source_signature(source: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Build-config signature: local patch selections + second bundle
+# ---------------------------------------------------------------------------
+_build_config_sig_cache: Dict[Tuple[str, str], str] = {}
+
+
+def _selection_file_sig(path: Path) -> str:
+    """Short content hash of a patches/<app>-<source>.txt selection file,
+    or '-' when the file does not exist (builder defaults apply)."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return "-"
+    return hashlib.sha256(data).hexdigest()[:16]
+
+
+def _has_morphe_selection(app: str, source: str) -> bool:
+    """True when patches/<app>-morphe.txt selects patches from the second
+    bundle (codeiva11/morphe-patches) for this app."""
+    return source != "morphe" and (PATCHES_DIR / f"{app}-morphe.txt").exists()
+
+
+def get_build_config_signature(app: str, source: str) -> str:
+    """Signature of everything local that changes what the builder emits
+    without changing the primary patch source: the per-app patch selection
+    files and, for apps whose source is another bundle, the second bundle
+    (codeiva11/morphe-patches, which carries the in-app update checker and
+    any patches/<app>-morphe.txt selections such as Clone app).
+
+    Without this, adding a selection file (e.g. cloning an app to a
+    .morphe package) never triggered a rebuild: the planner compared only
+    the primary source signature and carried the old APK over forever.
+
+    Returns '' when the second-bundle signature cannot be fetched reliably;
+    the planner then keeps the old signature instead of rebuilding the
+    whole catalog on a transient API failure.
+    """
+    key = (app, source)
+    if key in _build_config_sig_cache:
+        return _build_config_sig_cache[key]
+    parts = [f"sel:{_selection_file_sig(PATCHES_DIR / f'{app}-{source}.txt')}"]
+    sig = ""
+    if source != "morphe":
+        parts.append(
+            f"morphe-sel:{_selection_file_sig(PATCHES_DIR / f'{app}-morphe.txt')}")
+        second = fetch_repo_signature("codeiva11", "morphe-patches", "latest")
+        if _is_unreliable_source_sig(second):
+            _build_config_sig_cache[key] = ""
+            return ""
+        parts.append(f"morphe-bundle:{second}")
+    sig = ";".join(parts)
+    _build_config_sig_cache[key] = sig
+    return sig
+
+
+# ---------------------------------------------------------------------------
 # Recommended version: what the builder will actually ship
 # ---------------------------------------------------------------------------
 _recommended_version_cache: Dict[Tuple[str, str], str] = {}
@@ -998,6 +1055,8 @@ def plan_incremental(full_matrix: List[dict], old_manifest: Optional[dict],
                 mkey = sib_key
                 old = sib
         old_src_sig = _without_tool_segments((old or {}).get("source_sig", ""))
+        cur_build_sig = get_build_config_signature(app, src)
+        old_build_sig = (old or {}).get("build_config_sig", "")
         cur_src_sig = _without_tool_segments(cur_src_sig, keep_policy_parts=True)
         if old and old_src_sig and _is_unreliable_source_sig(cur_src_sig):
             cur_src_sig = old_src_sig
@@ -1031,6 +1090,9 @@ def plan_incremental(full_matrix: List[dict], old_manifest: Optional[dict],
             "config_version": cur_app_ver,
             # source_sig is set below AFTER the rebuild decision.
             "source_sig": "",
+            # build_config_sig likewise: local selection files + second
+            # bundle, finalised below once rebuild vs carry is known.
+            "build_config_sig": "",
             # apk filename is filled in *after* build by the workflow; for now
             # carry over whatever the old manifest had so we know what to keep.
             "apk": carried_apk,
@@ -1054,6 +1116,16 @@ def plan_incremental(full_matrix: List[dict], old_manifest: Optional[dict],
                 reasons.append(f"app-version: {old.get('config_version','')!r}->{cur_app_ver!r}")
             if old.get("source_sig", "") != cur_src_sig:
                 reasons.append("patch-source-updated")
+            if old_build_sig and cur_build_sig and old_build_sig != cur_build_sig:
+                reasons.append("build-config-updated")
+            elif not old_build_sig and _has_morphe_selection(app, src):
+                # Legacy manifest entry (written before build_config_sig
+                # existed) for an app that now selects second-bundle
+                # patches: the shipped APK predates that selection, so it
+                # must rebuild once. Legacy entries without a selection
+                # file adopt the current signature on carry instead of
+                # rebuilding the whole catalog for the new field.
+                reasons.append("build-config-new-selection")
             if not old.get("built_version", ""):
                 reasons.append("legacy-manifest-missing-built-version")
             # New app version detection for apps pinned to "latest" (no pinned
@@ -1129,9 +1201,13 @@ def plan_incremental(full_matrix: List[dict], old_manifest: Optional[dict],
             # the next planner run will still see old_sig != cur_sig and retry.
             new_entries[mkey]["source_sig"] = old_src_sig
             new_entries[mkey]["pending_source_sig"] = cur_src_sig
+            new_entries[mkey]["build_config_sig"] = old_build_sig
+            if cur_build_sig:
+                new_entries[mkey]["pending_build_config_sig"] = cur_build_sig
         else:
             # Carry-over: nothing changed, safe to write the current signature.
             new_entries[mkey]["source_sig"] = cur_src_sig
+            new_entries[mkey]["build_config_sig"] = cur_build_sig or old_build_sig
             old_apk = carried_apk
             # Asset-links API is broken (returns 0). Trust the manifest:
             # if it has an APK record, carry it over.
@@ -1144,6 +1220,9 @@ def plan_incremental(full_matrix: List[dict], old_manifest: Optional[dict],
                 build_matrix.append(entry)
                 new_entries[mkey]["source_sig"] = old_src_sig
                 new_entries[mkey]["pending_source_sig"] = cur_src_sig
+                new_entries[mkey]["build_config_sig"] = old_build_sig
+                if cur_build_sig:
+                    new_entries[mkey]["pending_build_config_sig"] = cur_build_sig
 
     # The build job in src/__main__.py builds ALL arches for an (app, source) in
     # one matrix run (it iterates arches from arch-config.json itself). To avoid

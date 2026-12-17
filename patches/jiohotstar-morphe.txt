@@ -1,0 +1,6 @@
+# Clone JioHotstar to in.startv.hotstar.morphe so the patched build installs
+# alongside the official app instead of failing on the signature mismatch.
+# Verified against the shipped APK: no hardcoded content:// authorities or
+# custom-permission strings in dex (authorities are built from the package
+# name at runtime), and the brokenn bundle carries no clone warning.
++ Clone app {packageName=in.startv.hotstar.morphe}

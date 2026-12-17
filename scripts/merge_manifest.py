@@ -39,11 +39,21 @@ def prune_empty_skeletons(entries: dict, merged_keys=()) -> list:
         if not siblings:
             continue
         pending = entry.get("pending_source_sig", "")
+        pending_build = entry.get("pending_build_config_sig", "")
         for sib_key in siblings:
             sib = entries[sib_key]
-            if pending and sib_key in merged_keys and not sib.get("source_sig"):
+            if sib_key not in merged_keys:
+                continue
+            moved = False
+            if pending and not sib.get("source_sig"):
                 sib["source_sig"] = pending
                 print(f"  transferred pending_source_sig {key} -> {sib_key}")
+                moved = True
+            if pending_build and not sib.get("build_config_sig"):
+                sib["build_config_sig"] = pending_build
+                print(f"  transferred pending_build_config_sig {key} -> {sib_key}")
+                moved = True
+            if moved:
                 break
         dropped.append(key)
     for key in dropped:
@@ -92,6 +102,7 @@ def main() -> int:
                     "arch": rec.get("arch", "universal"),
                     "config_version": "",
                     "source_sig": "",
+                    "build_config_sig": "",
                     "apk": "",
                     "built_version": "",
                 }
@@ -113,6 +124,10 @@ def main() -> int:
             if pending_sig:
                 entry["source_sig"] = pending_sig
                 del entry["pending_source_sig"]
+            pending_build_sig = entry.get("pending_build_config_sig", "")
+            if pending_build_sig:
+                entry["build_config_sig"] = pending_build_sig
+                del entry["pending_build_config_sig"]
             merged_keys.add(key)
             print(f"  merged {key} -> apk={apk!r} built_version={resolved_version!r}")
     prune_empty_skeletons(entries, merged_keys)
@@ -121,6 +136,7 @@ def main() -> int:
     # next planner run will detect the difference and retry.
     for entry in entries.values():
         entry.pop("pending_source_sig", None)
+        entry.pop("pending_build_config_sig", None)
 
     with open("manifest.json", "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
