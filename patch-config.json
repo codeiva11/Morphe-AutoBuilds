@@ -25,10 +25,6 @@
             "source": "piko-dev"
         },
         {
-            "app_name": "pixel-camera",
-            "source": "pixelcamera"
-        },
-        {
             "app_name": "chatgpt",
             "source": "loki"
         },

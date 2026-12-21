@@ -38,13 +38,6 @@
     ]
   },
   {
-    "app_name": "pixel-camera",
-    "source": "pixelcamera",
-    "arches": [
-      "arm64-v8a"
-    ]
-  },
-  {
     "app_name": "whatsapp",
     "source": "mightymich",
     "arches": [

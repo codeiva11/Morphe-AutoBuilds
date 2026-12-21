@@ -1257,23 +1257,17 @@ def plan_incremental(full_matrix: List[dict], old_manifest: Optional[dict],
         else:
             logging.info(f"  drop carry {apk}: its (app,source) is rebuilding")
 
-    # Carry over old manifest entries for apps no longer in patch-config
-    # (temporarily excluded). Their APKs remain in the release; don't drop them.
-    for mkey, old_entry in old_entries.items():
+    # Prune old manifest entries that are no longer planned: apps/sources
+    # removed from patch-config (or arches removed from arch-config) and
+    # empty skeletons superseded by a populated sibling. Every planned
+    # (app, source, arch) already has a new_entries slot above -- including
+    # sibling-arch adoption, which keys the new entry by the shipped arch --
+    # so anything left over belongs to a removed app and must not be
+    # carried. Carrying it kept a removed app's manifest entry and APK in
+    # the release forever.
+    for mkey in old_entries:
         if mkey not in new_entries:
-            if not old_entry.get('apk'):
-                # Empty skeleton superseded by a populated sibling entry for
-                # the same (app, source): drop it, or it is carried forever
-                # and (via the planner) forces a rebuild on every run.
-                prefix = mkey.rsplit('|', 1)[0] + '|'
-                if any(k.startswith(prefix) and e.get('apk')
-                       for k, e in new_entries.items()):
-                    logging.info(f"  drop empty manifest skeleton {mkey}")
-                    continue
-            new_entries[mkey] = old_entry
-            if old_entry.get('apk') and \
-                    (old_entry.get('app_name'), old_entry.get('source')) not in rebuilding_pairs:
-                filtered_carry.append(old_entry['apk'])
+            logging.info(f"  drop manifest entry {mkey}: no longer planned")
 
     return deduped, filtered_carry, new_entries
 

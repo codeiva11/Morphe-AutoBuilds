@@ -299,6 +299,37 @@ def test_build_config_signature_hashes_selection_and_second_bundle():
         planner._build_config_sig_cache.clear()
 
 
+
+def test_removed_app_entry_is_pruned_not_carried():
+    """Removing an app from patch-config must remove it completely: its old
+    manifest entry is pruned and its APK is not carried over, so it leaves
+    the release instead of being kept forever."""
+    removed = _entry(apk="removed-arm64-v8a-src-v3.0.apk", built="3.0")
+    removed["app_name"] = "removed"
+    removed["arch"] = "arm64-v8a"
+    matrix = [{"app_name": "app", "source": "src", "arch": "universal"}]
+    manifest = {"entries": {
+        "app|src|universal": _entry(),
+        "removed|src|arm64-v8a": removed,
+    }}
+    with mock.patch.object(planner, "load_app_config_version", lambda app: ""), \
+         mock.patch.object(planner, "get_source_signature", lambda src: "sig-1"), \
+         mock.patch.object(planner, "get_build_config_signature",
+                           lambda app, src: "cfg-1"), \
+         mock.patch.object(planner, "_has_morphe_selection",
+                           lambda app, src: False), \
+         mock.patch.object(planner, "fetch_recommended_version",
+                           lambda app, src: ""), \
+         mock.patch.object(planner, "fetch_latest_app_version",
+                           lambda app: "1.0"):
+        build, carry, entries = planner.plan_incremental(
+            matrix, manifest,
+            ["app-universal-src-v1.0.apk", "removed-arm64-v8a-src-v3.0.apk"])
+    assert build == []
+    assert carry == ["app-universal-src-v1.0.apk"]
+    assert set(entries) == {"app|src|universal"}
+
+
 def main():
     tests = [
         value
