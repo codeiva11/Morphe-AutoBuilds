@@ -12,6 +12,7 @@ Run with: python tests/test_update_planner.py
 """
 
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -328,6 +329,72 @@ def test_removed_app_entry_is_pruned_not_carried():
     assert build == []
     assert carry == ["app-universal-src-v1.0.apk"]
     assert set(entries) == {"app|src|universal"}
+
+
+def test_duplicate_populated_arches_rebuild_once_and_drop_stale_entry():
+    # Published x-new state 2026-12-24: universal entry (populated, signed)
+    # from the previous run plus the arm64-v8a fallback entry (populated,
+    # source_sig never stamped). Even with the source signature unchanged
+    # the planner must rebuild once, key the entry by the shipped arch and
+    # drop the stale universal entry instead of carrying the duplicate.
+    universal = _entry(apk="app-universal-src-v1.0.apk", built="1.0", sig="sig-1")
+    arm64 = _entry(apk="app-arm64-v8a-src-v1.0.apk", built="1.0", sig="",
+                   build_sig="")
+    arm64["arch"] = "arm64-v8a"
+    entries = {"app|src|universal": universal, "app|src|arm64-v8a": arm64}
+    build, carry, new_entries = _plan_manifest(entries, current_sig="sig-1")
+    assert build == [{"app_name": "app", "source": "src"}]
+    assert carry == []
+    assert sorted(new_entries) == ["app|src|arm64-v8a"]
+    assert new_entries["app|src|arm64-v8a"]["pending_source_sig"] == "sig-1"
+
+
+def test_duplicate_populated_arches_both_signed_still_rebuild():
+    universal = _entry(apk="app-universal-src-v1.0.apk", built="1.0", sig="sig-1")
+    arm64 = _entry(apk="app-arm64-v8a-src-v1.0.apk", built="1.0", sig="sig-1")
+    arm64["arch"] = "arm64-v8a"
+    entries = {"app|src|universal": universal, "app|src|arm64-v8a": arm64}
+    build, carry, new_entries = _plan_manifest(entries, current_sig="sig-1")
+    assert build == [{"app_name": "app", "source": "src"}]
+    assert carry == []
+    assert sorted(new_entries) == ["app|src|universal"]
+
+
+def test_merge_arch_fallback_supersedes_populated_planned_entry():
+    # Exact arch-transition scenario: universal entry exists and is planned
+    # for rebuild (pending signatures), but the build falls back to
+    # arm64-v8a. The merged manifest must hold ONE entry, keyed by the
+    # shipped arch, with the pending signatures finalised -- not the old
+    # universal entry beside a signature-less arm64 entry.
+    spec = importlib.util.spec_from_file_location(
+        "merge_manifest_for_tests", ROOT / "scripts" / "merge_manifest.py")
+    merge = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(merge)
+    planned = _entry(apk="app-universal-src-v1.0.apk", built="1.0", sig="sig-1")
+    planned["pending_source_sig"] = "sig-2"
+    planned["pending_build_config_sig"] = "cfg-2"
+    with tempfile.TemporaryDirectory() as td:
+        cwd = os.getcwd()
+        os.chdir(td)
+        try:
+            Path("new_manifest.json").write_text(json.dumps(
+                {"entries": {"app|src|universal": planned}}))
+            Path("build_records").mkdir()
+            Path("build_records/app__src__arm64-v8a.json").write_text(json.dumps({
+                "key": "app|src|arm64-v8a",
+                "apk": "app-arm64-v8a-src-v1.0.apk",
+                "resolved_version": "1.0",
+                "app_name": "app", "source": "src", "arch": "arm64-v8a",
+            }))
+            assert merge.main() == 0
+            manifest = json.loads(Path("manifest.json").read_text())
+        finally:
+            os.chdir(cwd)
+    assert sorted(manifest["entries"]) == ["app|src|arm64-v8a"]
+    entry = manifest["entries"]["app|src|arm64-v8a"]
+    assert entry["apk"] == "app-arm64-v8a-src-v1.0.apk"
+    assert entry["source_sig"] == "sig-2"
+    assert entry["build_config_sig"] == "cfg-2"
 
 
 def main():

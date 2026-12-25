@@ -1001,14 +1001,22 @@ def _populated_sibling_entry(old_entries: dict, app: str, src: str,
     run and the skeleton is regenerated forever, because the build record
     lands on the sibling key and never fills the skeleton.
     """
+    siblings = _populated_sibling_entries(old_entries, app, src, exclude_arch)
+    return siblings[0] if siblings else (None, None)
+
+
+def _populated_sibling_entries(old_entries: dict, app: str, src: str,
+                               exclude_arch: str) -> list:
+    """All populated manifest entries for (app, src) under a different arch."""
     prefix = f"{app}|{src}|"
+    found = []
     for key in sorted(old_entries):
         if not key.startswith(prefix) or key == make_manifest_key(app, src, exclude_arch):
             continue
         entry = old_entries[key]
         if isinstance(entry, dict) and entry.get("apk") and entry.get("built_version"):
-            return key, entry
-    return None, None
+            found.append((key, entry))
+    return found
 
 
 def plan_incremental(full_matrix: List[dict], old_manifest: Optional[dict],
@@ -1037,23 +1045,37 @@ def plan_incremental(full_matrix: List[dict], old_manifest: Optional[dict],
         cur_app_ver = load_app_config_version(app)            # '' if 'latest'
         cur_src_sig = get_source_signature(src)
         old = old_entries.get(mkey)
-        if not (old or {}).get("apk"):
-            # Empty skeleton (or no entry) for the planned arch: if the real
-            # build was recorded under a different arch, plan against that
-            # populated sibling and key the new entry by its arch, so the
-            # skeleton is dropped instead of regenerated. Only for pairs the
-            # matrix plans as a single arch, and only when the sibling arch
-            # is not itself planned.
-            sib_key, sib = _populated_sibling_entry(old_entries, app, src, arch)
-            if sib is not None and len(matrix_arches.get((app, src), ())) == 1 \
-                    and sib.get("arch") not in matrix_arches.get((app, src), ()):
-                logging.info(
-                    f"  {app}/{src}: planned arch {arch!r} has no built APK; "
-                    f"adopting populated sibling {sib_key!r}"
-                )
-                arch = sib.get("arch") or arch
-                mkey = sib_key
-                old = sib
+        duplicate_arch_entry = False
+        if len(matrix_arches.get((app, src), ())) == 1:
+            # Single-arch pair: a populated sibling under another arch is
+            # where a fallback build actually shipped. Only when the
+            # sibling arch is not itself planned.
+            siblings = [
+                (k, e) for k, e in
+                _populated_sibling_entries(old_entries, app, src, arch)
+                if e.get("arch") not in matrix_arches.get((app, src), ())
+            ]
+            if siblings:
+                # Both the planned arch and a sibling populated = duplicate
+                # left by an arch-fallback build whose merge kept the old
+                # entry (x-new universal + arm64-v8a, 2026-12-24). Force
+                # one rebuild so the merge/cleanup can drop the stale arch
+                # instead of carrying the duplicate forever.
+                duplicate_arch_entry = bool((old or {}).get("apk"))
+                sib_key, sib = siblings[0]
+                if not (old or {}).get("apk") or not sib.get("source_sig"):
+                    # Empty skeleton (or no entry) for the planned arch, or
+                    # the sibling is the newest fallback build whose
+                    # signature was never stamped: plan against the
+                    # populated sibling and key the new entry by its arch,
+                    # so the other entry is dropped instead of regenerated.
+                    logging.info(
+                        f"  {app}/{src}: adopting populated sibling "
+                        f"{sib_key!r} over planned arch {arch!r}"
+                    )
+                    arch = sib.get("arch") or arch
+                    mkey = sib_key
+                    old = sib
         old_src_sig = _without_tool_segments((old or {}).get("source_sig", ""))
         cur_build_sig = get_build_config_signature(app, src)
         old_build_sig = (old or {}).get("build_config_sig", "")
@@ -1112,6 +1134,8 @@ def plan_incremental(full_matrix: List[dict], old_manifest: Optional[dict],
         if not old:
             reasons.append("new-entry")
         else:
+            if duplicate_arch_entry:
+                reasons.append("duplicate-arch-entry")
             if old.get("config_version", "") != cur_app_ver:
                 reasons.append(f"app-version: {old.get('config_version','')!r}->{cur_app_ver!r}")
             if old.get("source_sig", "") != cur_src_sig:

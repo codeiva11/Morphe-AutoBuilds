@@ -112,6 +112,88 @@ def identity_prefix(apk_name: str) -> str:
     return Path(apk_name).stem.lower()
 
 
+ARCH_TOKENS = ("arm64-v8a", "armeabi-v7a", "x86_64", "x86", "universal")
+
+
+def archless_identity(apk_name: str) -> str:
+    """Identity prefix with the arch token removed.
+
+    ``x-new-universal-piko-patches`` and ``x-new-arm64-v8a-piko-patches``
+    both become ``x-new-piko-patches``: the same app/flavor shipped for a
+    different arch. Used to recognise that an arch-fallback build
+    supersedes the previous arch's asset for single-arch apps.
+    """
+    ident = identity_prefix(apk_name)
+    for arch in ARCH_TOKENS:
+        marker = f"-{arch}-"
+        if marker in ident:
+            return ident.replace(marker, "-", 1)
+        if ident.endswith(f"-{arch}"):
+            return ident[: -len(arch) - 1]
+    return ident
+
+
+def multi_arch_apps() -> set:
+    """App names arch-config.json plans for more than one arch.
+
+    Those apps legitimately ship one APK per arch, so a new APK for one
+    arch must never delete another arch's asset. Apps absent from
+    arch-config.json are single-arch (default 'universal', possibly
+    shipped via the arm64/armeabi fallback chain).
+    """
+    for candidate in (Path("arch-config.json"),
+                      Path(__file__).resolve().parent.parent / "arch-config.json"):
+        try:
+            config = json.loads(candidate.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        return {
+            item["app_name"] for item in config
+            if isinstance(item, dict) and item.get("app_name")
+            and len(item.get("arches") or []) > 1
+        } if isinstance(config, list) else set()
+    return set()
+
+
+def _is_multi_arch(apk_name: str, multi_apps: set) -> bool:
+    name = apk_name.lower()
+    return any(name.startswith(f"{app.lower()}-") for app in multi_apps)
+
+
+def cross_arch_superseded_by(asset_name: str, keep_names, multi_apps=None):
+    """Keep-set APK that supersedes ``asset_name`` across an arch change.
+
+    Returns the keep-set name when a single-arch app's new APK ships a
+    different arch than the released asset (same archless identity) at
+    the same or a newer version -- e.g. x-new universal v12.53.0-prod.01
+    superseded by the arm64-v8a fallback build of the same version.
+    Without this, identity_prefix() includes the arch, so the old arch's
+    asset was never deleted and the release kept both APKs. A released
+    asset NEWER than the keep-set build is never superseded (no
+    downgrade), and multi-arch apps are exempt.
+    """
+    if multi_apps is None:
+        multi_apps = multi_arch_apps()
+    if _is_multi_arch(asset_name, multi_apps):
+        return None
+    asset_ident = archless_identity(asset_name)
+    asset_version = extract_version_from_filename(asset_name)
+    for keep_name in sorted(keep_names):
+        if keep_name == asset_name or _is_multi_arch(keep_name, multi_apps):
+            continue
+        if archless_identity(keep_name) != asset_ident:
+            continue
+        if identity_prefix(keep_name) == identity_prefix(asset_name):
+            continue  # same arch: handled by the identity rule in main()
+        keep_version = extract_version_from_filename(keep_name)
+        if asset_version and keep_version and compare_versions(
+                normalize_version(asset_version),
+                normalize_version(keep_version)) > 0:
+            return None  # released asset is newer: never delete it
+        return keep_name
+    return None
+
+
 def normalize_version(version: str) -> list:
     """Numeric-tuple form of a version string for comparison.
 
@@ -282,6 +364,7 @@ def main() -> int:
     # Identity prefixes that must be preserved (one or more of the keep-set may
     # share a prefix when multiple arches of the same app are kept).
     keep_prefixes = {identity_prefix(n) for n in keep}
+    multi_apps = multi_arch_apps()
 
     # Newest keep-set version per identity (the version this run just built),
     # plus the keep-set APK names per identity for the self-healing path.
@@ -308,7 +391,16 @@ def main() -> int:
             continue  # explicitly kept (or unnamed)
         ident = identity_prefix(name)
         if ident not in keep_prefixes:
-            continue  # an app/arch we didn't rebuild this run -> leave it untouched
+            # Arch-fallback transition: this run shipped the same app for a
+            # different arch, so the old arch's asset is superseded even
+            # though its identity prefix differs (x-new universal kept
+            # beside the new arm64-v8a build, 2026-12-24).
+            superseded_by = cross_arch_superseded_by(name, keep, multi_apps)
+            if superseded_by:
+                print(f"  {name}: superseded by arch-fallback build "
+                      f"{superseded_by}; removing old-arch asset.")
+                to_delete.append(asset)
+            continue  # otherwise an app we didn't rebuild -> leave untouched
         v_cand = extract_version_from_filename(name)
         kv = keep_version.get(ident)
         if v_cand and kv is not None and compare_versions(normalize_version(v_cand), kv[0]) > 0:

@@ -14,42 +14,88 @@ import sys
 from pathlib import Path
 
 
+def _multi_arch_pairs() -> set:
+    """(app, source) pairs arch-config.json plans for more than one arch.
+
+    Those pairs legitimately ship one APK per arch, so a build record for
+    one arch must never supersede a populated sibling entry for another.
+    Pairs absent from arch-config.json are planned as a single arch
+    (default 'universal'); when their build falls back to another arch,
+    the shipped APK replaces the planned arch's entry.
+    """
+    for candidate in (Path("arch-config.json"),
+                      Path(__file__).resolve().parent.parent / "arch-config.json"):
+        try:
+            config = json.loads(candidate.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        pairs = set()
+        for item in config if isinstance(config, list) else []:
+            if isinstance(item, dict) and len(item.get("arches") or []) > 1:
+                pairs.add((item.get("app_name", ""), item.get("source", "")))
+        return pairs
+    return set()
+
+
 def prune_empty_skeletons(entries: dict, merged_keys=()) -> list:
-    """Drop empty skeleton entries superseded by a populated sibling.
+    """Drop entries superseded by a sibling built under a different arch.
 
     The planner keys entries by the arch from arch-config.json (default
-    'universal'), but a build can ship an arch-specific APK whose record
-    lands under a different arch (e.g. 'arm64-v8a'). The planner's skeleton
-    then stays empty forever and forces a rebuild on every run. When a
-    populated sibling for the same (app, source) exists, the skeleton carries
-    no information and is removed. A pending_source_sig recorded on the
-    skeleton is transferred to the sibling first when the sibling was built
-    in this run and has no signature yet, so the successful build still
-    finalises the signature it was planned with.
+    'universal'), but a build can fall back to an arch-specific APK whose
+    record lands under a different arch (e.g. 'arm64-v8a'). Two shapes:
+
+    - Empty skeleton: the planned arch never shipped; the skeleton stays
+      empty forever and forces a rebuild on every run.
+    - Populated planned entry: the planned arch shipped in an earlier run,
+      this run planned a rebuild of it (so it carries pending signatures)
+      but the build fell back to another arch. Keeping both entries leaves
+      a duplicate in the manifest/release, and the new entry -- created
+      fresh by the merge -- has an empty source_sig, so the planner
+      rebuilds the app on every run (x-new, 2026-12-24: universal entry
+      from 2026-12-23 plus a new arm64-v8a entry with no signature).
+
+    In both shapes the entry built in this run is the one that ships, so
+    the superseded entry is removed and its pending signatures are
+    transferred to the built sibling first, finalising the signature the
+    build was planned with. A populated sibling is only superseded when
+    it was planned for rebuild this run (pending signature present) and
+    the pair is not an explicit multi-arch pair; a sibling that also
+    built this run is never dropped.
     Returns the dropped keys.
     """
+    merged = set(merged_keys)
+    multi_arch = _multi_arch_pairs()
     dropped = []
     for key in sorted(entries):
-        entry = entries[key]
-        if entry.get("apk") or entry.get("built_version"):
+        if key in merged:
             continue
+        entry = entries[key]
         prefix = key.rsplit("|", 1)[0] + "|"
         siblings = [k for k in sorted(entries)
                     if k != key and k.startswith(prefix) and entries[k].get("apk")]
         if not siblings:
             continue
+        is_skeleton = not entry.get("apk") and not entry.get("built_version")
         pending = entry.get("pending_source_sig", "")
         pending_build = entry.get("pending_build_config_sig", "")
+        if not is_skeleton:
+            # Populated entry: supersede only on an arch-fallback rebuild
+            # of a single-arch pair (see docstring).
+            pair = (entry.get("app_name", ""), entry.get("source", ""))
+            if pair in multi_arch or not (pending or pending_build):
+                continue
+            if not any(k in merged for k in siblings):
+                continue
         for sib_key in siblings:
             sib = entries[sib_key]
-            if sib_key not in merged_keys:
+            if sib_key not in merged:
                 continue
             moved = False
-            if pending and not sib.get("source_sig"):
+            if pending and sib.get("source_sig") != pending:
                 sib["source_sig"] = pending
                 print(f"  transferred pending_source_sig {key} -> {sib_key}")
                 moved = True
-            if pending_build and not sib.get("build_config_sig"):
+            if pending_build and sib.get("build_config_sig") != pending_build:
                 sib["build_config_sig"] = pending_build
                 print(f"  transferred pending_build_config_sig {key} -> {sib_key}")
                 moved = True
@@ -58,7 +104,7 @@ def prune_empty_skeletons(entries: dict, merged_keys=()) -> list:
         dropped.append(key)
     for key in dropped:
         del entries[key]
-        print(f"  dropped empty manifest skeleton {key}")
+        print(f"  dropped superseded manifest entry {key}")
     return dropped
 
 
