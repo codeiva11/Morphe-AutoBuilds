@@ -638,16 +638,6 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str:
             output_apk.unlink(missing_ok=True)
             return None
 
-        # Architecture-specific stripping on the patched APK prior to signing.
-        if arch != "universal":
-            logging.info(f"Stripping unused architectures for {arch}...")
-            if arch == "arm64-v8a":
-                utils.strip_zip_entries(output_apk, ["lib/x86/*", "lib/x86_64/*", "lib/armeabi-v7a/*"])
-            elif arch == "armeabi-v7a":
-                utils.strip_zip_entries(output_apk, ["lib/x86/*", "lib/x86_64/*", "lib/arm64-v8a/*"])
-        else:
-            utils.strip_zip_entries(output_apk, ["lib/x86/*", "lib/x86_64/*"])
-
         signed_apk = Path(f"{app_name}-{arch}-{name}-v{version}.apk")
 
         apksigner = utils.find_apksigner()
@@ -657,6 +647,8 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str:
         # --- ARCHITECTURE-SPECIFIC LIB STRIPPING (POST-PATCH, PRE-SIGN) ---
         # Strip excluded ABIs on output_apk after patching succeeds so input_apk
         # retains its stock developer signature for patches that inspect it.
+        if arch != "universal":
+            logging.info(f"Stripping unused architectures for {arch}...")
         strip_patterns = {
             "arm64-v8a": ["lib/x86/*", "lib/x86_64/*", "lib/armeabi-v7a/*"],
             "armeabi-v7a": ["lib/x86/*", "lib/x86_64/*", "lib/arm64-v8a/*"],
