@@ -189,6 +189,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.check-updates.outputs.head_sha }}
+
+      - name: Use Build Matrix from Check
         id: read-matrix
         run: |
           MATRIX='${{ needs.check-updates.outputs.build_matrix }}'
