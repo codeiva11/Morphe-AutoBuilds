@@ -340,31 +340,17 @@ def delete_asset(release: str, name: str, asset_id: str = "") -> bool:
     return False
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Delete superseded APK assets from a release.")
-    parser.add_argument("--release", default="latest", help="release tag (default: latest)")
-    parser.add_argument("--keep-file", required=True,
-                        help="newline-delimited file of APK basenames to preserve")
-    parser.add_argument("--dry-run", action="store_true", help="list deletions without performing them")
-    args = parser.parse_args()
+def plan_cleanup(assets: List[dict], keep: Set[str], multi_apps: set = None):
+    """Determine which existing APK assets are superseded vs regressive builds.
 
-    keep = load_keep_set(Path(args.keep_file))
-    try:
-        assets = gh_release_assets(args.release)  # list of {name, id, ...} dicts
-    except RuntimeError as e:
-        print(f"❌ {e}", file=sys.stderr)
-        print("Refusing to continue: cannot verify which assets are superseded.",
-              file=sys.stderr)
-        return 1
-
-    if not assets:
-        print("No existing APK assets to clean up.")
-        return 0
-
-    # Identity prefixes that must be preserved (one or more of the keep-set may
-    # share a prefix when multiple arches of the same app are kept).
+    Returns ``(to_delete, delete_keep)`` where ``to_delete`` is a list of
+    existing asset dicts to remove (older/equal/cross-arch superseded) and
+    ``delete_keep`` is a list of keep-set APK names that are strictly older
+    than a newer asset already on the release.
+    """
     keep_prefixes = {identity_prefix(n) for n in keep}
-    multi_apps = multi_arch_apps()
+    if multi_apps is None:
+        multi_apps = multi_arch_apps()
 
     # Newest keep-set version per identity (the version this run just built),
     # plus the keep-set APK names per identity for the self-healing path.
@@ -416,6 +402,32 @@ def main() -> int:
                     delete_keep.append(kn)
             continue
         to_delete.append(asset)  # same app/arch, older/equal/unparseable version
+
+    return to_delete, delete_keep
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Delete superseded APK assets from a release.")
+    parser.add_argument("--release", default="latest", help="release tag (default: latest)")
+    parser.add_argument("--keep-file", required=True,
+                        help="newline-delimited file of APK basenames to preserve")
+    parser.add_argument("--dry-run", action="store_true", help="list deletions without performing them")
+    args = parser.parse_args()
+
+    keep = load_keep_set(Path(args.keep_file))
+    try:
+        assets = gh_release_assets(args.release)  # list of {name, id, ...} dicts
+    except RuntimeError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        print("Refusing to continue: cannot verify which assets are superseded.",
+              file=sys.stderr)
+        return 1
+
+    if not assets:
+        print("No existing APK assets to clean up.")
+        return 0
+
+    to_delete, delete_keep = plan_cleanup(assets, keep)
 
     # Track APKs actually removed (or that would be removed in a dry run) so
     # the sidecar cleanup below sees the POST-deletion asset list. The

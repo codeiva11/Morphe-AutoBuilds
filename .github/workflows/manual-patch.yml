@@ -111,27 +111,14 @@ jobs:
           name: manual-apk-${{ inputs.app_name }}-${{ inputs.architecture }}
           path: "*.apk"
       
-      - name: Check Existing Release
-        if: ${{ inputs.replace_in_release == true }}
-        id: check-release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if gh release view latest >/dev/null 2>&1; then
-            echo "✅ Release 'latest' exists"
-            echo "release_exists=true" >> $GITHUB_OUTPUT
-          else
-            echo "❌ Release 'latest' does not exist"
-            echo "release_exists=false" >> $GITHUB_OUTPUT
-          fi
-      
       - name: Update Release
         if: ${{ inputs.replace_in_release == true }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          echo "🔄 Updating release efficiently..."
+          echo "🔄 Updating release cleanly..."
 
           echo "🔐 Generating SHA-256 sidecars for rebuilt APKs..."
           for apk in *.apk; do
@@ -142,7 +129,7 @@ jobs:
           # Refresh manifest.json if one already exists on 'latest' so the
           # automatic planner knows about manually updated builds too.
           mkdir -p build_records
-          if [ "${{ steps.check-release.outputs.release_exists }}" == "true" ]; then
+          if gh release view latest >/dev/null 2>&1; then
             if gh release download latest --pattern manifest.json --clobber >/dev/null 2>&1; then
               cp manifest.json new_manifest.json
               for apk in *.apk; do
@@ -153,39 +140,8 @@ jobs:
               python scripts/merge_manifest.py || rm -f manifest.json
             fi
           fi
-          
-          # 1. GENERATE FILE LIST FOR NOTES
-          # We fetch the list of names via API so the release notes remain accurate
-          # without needing to download the actual heavy APK files.
-          if [ "${{ steps.check-release.outputs.release_exists }}" == "true" ]; then
-            gh release view latest --json assets --jq '.assets[].name' > current_assets.txt
-          else
-            touch current_assets.txt
-          fi
-          
-          # Add the new APK name(s), sidecars, and manifest to the text file
-          for apk in *.apk; do
-            [ -f "$apk" ] || continue
-            echo "$apk" >> current_assets.txt
-            [ -f "${apk}.sha256" ] && echo "${apk}.sha256" >> current_assets.txt
-          done
-          [ -f manifest.json ] && echo "manifest.json" >> current_assets.txt
-          
-          # 2. CREATE RELEASE NOTES
-          cat > release_notes.md << EOF
-          # Morphe APKs
-          
-          ## 📱 Available Apps
-          EOF
-          
-          # Sort and use 'unique' to remove duplicates in the text list
-          sort -u current_assets.txt | while read filename; do
-            [ -n "$filename" ] || continue
-            echo "- $filename" >> release_notes.md
-          done
-          
-          cat >> release_notes.md << EOF
-          
+
+          cat > manual_footer.md << EOF
           ---
           
           **Last Update:** $(date)
@@ -196,58 +152,22 @@ jobs:
           Auto-checked every 30 minutes for updates.
           EOF
 
-          ASSETS=( *.apk )
-          for sidecar in *.apk.sha256; do
-            [ -f "$sidecar" ] && ASSETS+=( "$sidecar" )
-          done
-          [ -f manifest.json ] && ASSETS+=( manifest.json )
-          
-          # 3. PERFORM UPDATE (CLOBBER) OR CREATE
-          if [ "${{ steps.check-release.outputs.release_exists }}" == "true" ]; then
-            echo "⬆️ Uploading new assets (clobbering existing)..."
+          python scripts/publish_release.py \
+            --release latest \
+            --assets-dir . \
+            --title "Morphe APKs - $(date +'%Y-%m-%d %H:%M')" \
+            --target "$(git rev-parse HEAD)" \
+            --notes-file release_notes.md \
+            --header "# Morphe APKs" \
+            --footer-file manual_footer.md
 
-            # Upload FIRST, then delete superseded old versions. This order
-            # guarantees we never lose both: if the upload fails, the old APK
-            # is still there; if cleanup fails, the job fails loudly with a
-            # duplicate instead of silently losing the old.
-            # --clobber overwrites the file if it exists, adds it if it doesn't
-            gh release upload latest "${ASSETS[@]}" --clobber
-
-            # Delete superseded older-version APKs for this app/arch after upload.
-            # --clobber only overwrites exact filenames; since APK names embed the
-            # version, the old version (e.g. v2.4.0) would otherwise remain next
-            # to the new v2.5.0. cleanup_old_apks.py removes any release APK that
-            # shares a {app}-{arch}- prefix with a freshly built APK but has a
-            # different version.
-            : > keep_apks.txt
-            for apk in *.apk; do
-              [ -f "$apk" ] || continue
-              echo "$apk" >> keep_apks.txt
-            done
-            python scripts/cleanup_old_apks.py --release latest --keep-file keep_apks.txt
-            # NB: no `||` fallback here. If cleanup fails, the job must fail
-            # loudly instead of silently accumulating superseded APKs.
-
-            echo "📝 Updating release title and notes..."
-            gh release edit latest \
-              --title "Morphe APKs - $(date +'%Y-%m-%d %H:%M')" \
-              --notes-file release_notes.md
-              
-          else
-            echo "🚀 Creating new release..."
-            gh release create "latest" \
-              --title "Morphe APKs - $(date +'%Y-%m-%d %H:%M')" \
-              --notes-file release_notes.md \
-              "${ASSETS[@]}" \
-              --latest
-          fi
-          
           echo "✅ Release updated successfully!"
       
       - name: Show Download Links
         if: ${{ inputs.replace_in_release == true }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           release_url=$(gh release view latest --json url --jq .url)
           echo "🔗 Updated Release URL: $release_url"

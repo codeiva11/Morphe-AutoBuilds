@@ -18,6 +18,11 @@ on:
         type: boolean
         required: false
         default: false
+      refresh_release:
+        description: "Recreate 'latest' release with current date (no rebuild)"
+        type: boolean
+        required: false
+        default: false
   schedule:
     - cron: '*/30 * * * *'  # Check every 30 minutes for upstream/patch updates
 
@@ -72,6 +77,7 @@ jobs:
       carry_count: ${{ steps.check.outputs.carry_count }}
       incremental: ${{ steps.check.outputs.incremental }}
       head_sha: ${{ steps.sync.outputs.head_sha }}
+      refresh_release: ${{ steps.check.outputs.refresh_release }}
 
     steps:
       - name: Checkout Repository
@@ -156,6 +162,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FORCE_FULL_REBUILD: ${{ inputs.force_full_rebuild || 'false' }}
         run: |
+          echo "refresh_release=${{ inputs.refresh_release || 'false' }}" >> "$GITHUB_OUTPUT"
           python scripts/check_app_updates.py
 
       - name: Show Plan Summary
@@ -294,7 +301,7 @@ jobs:
     name: Create Single Release
     needs: [check-updates, build-apps]
     runs-on: ubuntu-24.04
-    if: always() && needs.check-updates.outputs.has_updates == 'true'
+    if: always() && needs.check-updates.result == 'success' && (needs.check-updates.outputs.has_updates == 'true' || needs.check-updates.outputs.refresh_release == 'true')
     permissions:
       contents: write
 
@@ -331,11 +338,19 @@ jobs:
           echo "Built APKs: $built_count"
 
           if [ "$built_count" -eq 0 ]; then
-            echo "❌ No rebuilt APKs available"
-            echo "skip_release=true" >> $GITHUB_OUTPUT
+            if [ "${{ needs.check-updates.outputs.refresh_release }}" = "true" ] && [ "${{ needs.check-updates.outputs.has_updates }}" != "true" ]; then
+              echo "🔄 Refresh-only mode requested; recreating 'latest' release metadata without rebuilds"
+              echo "skip_release=false" >> $GITHUB_OUTPUT
+              echo "refresh_only=true" >> $GITHUB_OUTPUT
+            else
+              echo "❌ No rebuilt APKs available"
+              echo "skip_release=true" >> $GITHUB_OUTPUT
+              echo "refresh_only=false" >> $GITHUB_OUTPUT
+            fi
           else
             echo "✅ $built_count rebuilt APK(s) ready for release"
             echo "skip_release=false" >> $GITHUB_OUTPUT
+            echo "refresh_only=false" >> $GITHUB_OUTPUT
           fi
       
       - name: Collect All APKs
@@ -345,6 +360,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p ./release-apks
+          if [ "${{ steps.check-apks.outputs.refresh_only }}" = "true" ]; then
+            echo "ℹ️ Refresh-only mode: no new local APKs; existing release assets will be preserved."
+            exit 0
+          fi
           echo "📦 Collecting rebuilt APKs..."
           find ./all-apks -name "*.apk" -exec cp -f {} ./release-apks/ \; 2>/dev/null || true
 
@@ -362,7 +381,7 @@ jobs:
           echo "📊 Total APKs: $final_count"
 
       - name: Guard Release Against Version Regressions
-        if: steps.check-apks.outputs.skip_release == 'false'
+        if: steps.check-apks.outputs.skip_release == 'false' && steps.check-apks.outputs.refresh_only != 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -373,7 +392,7 @@ jobs:
           python scripts/guard_release_versions.py
 
       - name: Build Final Manifest
-        if: steps.check-apks.outputs.skip_release == 'false'
+        if: steps.check-apks.outputs.skip_release == 'false' && steps.check-apks.outputs.refresh_only != 'true'
         run: |
           echo "🧾 Building manifest.json from build-plan + build records..."
           # The new_manifest.json (post-plan baseline) lives in the build-plan artifact
@@ -403,162 +422,38 @@ jobs:
         run: |
           python scripts/validate_github_auth.py
 
-      - name: Check Existing Release
-        if: steps.check-apks.outputs.skip_release == 'false'
-        id: check-release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if gh release view latest >/dev/null 2>&1; then
-            echo "release_exists=true" >> "$GITHUB_OUTPUT"
-            echo "✅ Release 'latest' exists; assets will be updated in place."
-          else
-            echo "release_exists=false" >> "$GITHUB_OUTPUT"
-            echo "📭 Release 'latest' does not exist; it will be created."
-          fi
-      
-      - name: Generate Release Notes
+      - name: Publish or Recreate Release
         if: steps.check-apks.outputs.skip_release == 'false'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          echo "📝 Generating release notes..."
-
-          if [ "${{ steps.check-release.outputs.release_exists }}" = "true" ]; then
-            gh release view latest --json assets --jq '.assets[].name' > current_assets.txt
-          else
-            : > current_assets.txt
+          EXTRA_ARGS=()
+          if [ "${{ steps.check-apks.outputs.refresh_only }}" = "true" ]; then
+            EXTRA_ARGS+=( --refresh-only )
           fi
+          python scripts/publish_release.py \
+            --release latest \
+            --assets-dir ./release-apks \
+            --title "Morphe APKs - $(date +'%Y-%m-%d %H:%M')" \
+            --target "${{ needs.check-updates.outputs.head_sha }}" \
+            --notes-file release_notes.md \
+            "${EXTRA_ARGS[@]}"
 
-          for apk in ./release-apks/*.apk; do
-            [ -f "$apk" ] || continue
-            basename "$apk" >> current_assets.txt
-          done
-
-          for sidecar in ./release-apks/*.sha256; do
-            [ -f "$sidecar" ] || continue
-            basename "$sidecar" >> current_assets.txt
-          done
-
-          if [ -f ./release-apks/manifest.json ]; then
-            echo "manifest.json" >> current_assets.txt
-          fi
-
-          sort -u current_assets.txt > release_assets.txt
-
-          cat > release_notes.md << 'EOF'
-          # Morphe APKs - Auto Built
-          
-          ## 📱 Available Apps
-          
-          EOF
-
-          while read -r filename; do
-            [ -n "$filename" ] || continue
-            echo "- $filename" >> release_notes.md
-          done < release_assets.txt
-
-          cat >> release_notes.md << 'EOF'
-          ---
-          
-          ## ⚙️ Build Information
-          - **Auto-checked every 30 minutes for upstream/patch updates**
-          - **Multiple architecture support** (arm64-v8a, armeabi-v7a, universal)
-          - **Latest Morphe patches**
-          - **Updated automatically**
-          
-          ## 📊 Architecture Guide
-          - **arm64-v8a**: Modern ARM devices (2014+)
-          - **armeabi-v7a**: Older ARM devices
-          - **universal**: All ARM devices (larger file)
-          
-          ## ⚠️ Disclaimer
-          These APKs are built automatically. Use at your own risk.
-          
-          ## 🔄 Update Schedule
-          - Automatic update checks every 30 minutes
-          - Manual updates available via workflow dispatch
-          - Creates `latest` if missing and uploads rebuilt assets in place
-          EOF
-      
-      - name: Upload Or Create Release
-        if: steps.check-apks.outputs.skip_release == 'false'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "🚀 Publishing rebuilt assets to release..."
-
-          # Count APKs
-          apk_count=$(ls -1 ./release-apks/*.apk 2>/dev/null | wc -l || echo "0")
-
-          if [ $apk_count -eq 0 ]; then
-            echo "❌ No APKs found to release"
-            exit 1
-          fi
-
-          echo "📦 Releasing $apk_count APK(s)..."
-
-          # Build the asset list: APKs + SHA-256 sidecars + optional manifest.json
-          ASSETS=( ./release-apks/*.apk )
-          for sidecar in ./release-apks/*.sha256; do
-            [ -f "$sidecar" ] && ASSETS+=( "$sidecar" )
-          done
-          if [ -f ./release-apks/manifest.json ]; then
-            ASSETS+=( ./release-apks/manifest.json )
-            echo "📎 Including manifest.json"
-          fi
-
-          if [ "${{ steps.check-release.outputs.release_exists }}" = "true" ]; then
-            echo "⬆️ Uploading rebuilt assets in place and refreshing release metadata..."
-
-            # Upload new APKs and manifest FIRST, then delete superseded old
-            # versions. This order guarantees we never lose both: if the upload
-            # fails, the old APK is still there; if cleanup fails, the job
-            # fails loudly with a duplicate instead of silently losing the old.
-            gh release upload latest "${ASSETS[@]}" --clobber
-
-            # Delete superseded older-version APKs. APK names embed the version,
-            # so the old versions (e.g. v2.4.0) never matched the new v2.5.0 and
-            # would accumulate forever without this. cleanup_old_apks.py deletes
-            # any release APK sharing a {app}-{arch}- identity prefix with a new
-            # APK but with a different version.
-            : > keep_apks.txt
-            for apk in ./release-apks/*.apk; do
-              [ -f "$apk" ] || continue
-              basename "$apk" >> keep_apks.txt
-            done
-            python scripts/cleanup_old_apks.py --release latest --keep-file keep_apks.txt
-            # NB: no `||` fallback here. If cleanup fails, the job must fail
-            # loudly instead of silently accumulating superseded APKs.
-
-            gh release edit latest \
-              --title "Morphe APKs - $(date +'%Y-%m-%d %H:%M')" \
-              --notes-file release_notes.md
-          else
-            echo "🆕 Creating 'latest' release..."
-            gh release create "latest" \
-              --title "Morphe APKs - $(date +'%Y-%m-%d %H:%M')" \
-              --notes-file release_notes.md \
-              "${ASSETS[@]}" \
-              --latest
-          fi
-
-          echo "✅ Release publish step completed successfully!"
-      
       - name: Display Release URL
         if: steps.check-apks.outputs.skip_release == 'false'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           release_url=$(gh release view latest --json url --jq .url)
           echo "🔗 Release URL: $release_url"
           echo ""
           echo "📦 Direct Download Links:"
           for apk in ./release-apks/*.apk; do
+            [ -f "$apk" ] || continue
             filename=$(basename "$apk")
             echo "- $filename: $release_url/download/$filename"
           done
