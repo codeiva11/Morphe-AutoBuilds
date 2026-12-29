@@ -1,6 +1,7 @@
 {
     "org": "jiostar-india-private-limited",
-    "name": "jiohotstar-android-tv",
+    "name": "jiohotstar-3",
+    "release_prefix": "jiohotstar-android-tv",
     "type": "BUNDLE",
     "arch": "universal",
     "dpi": "120-640dpi",
