@@ -1,4 +1,17 @@
-# Use the Android TV updater patch (APP_PREFIX=zee5-tv) so TV builds track
-# zee5-tv-* release assets rather than mobile zee5-*.
+# Exclude Mobile ZEE5 patches so ZEE5 Android TV only runs TV patches.
+- Remove Ads
+- Disable Analytics
+- Allow Screenshots
+- Bypass Root Detection
+- Disable Forced Update
 - Enable in-app update checker
+- Enable HEVC & 4K
+- Enable Background Play
+- Extend Free Preview
+- Force HDR10
+- Remove Player Logo
+# Enable ZEE5 Android TV patches + TV updater.
++ Disable ads (Android TV)
++ Disable analytics (Android TV)
++ Fix Next Episode timing
 + Enable in-app update checker (Android TV)

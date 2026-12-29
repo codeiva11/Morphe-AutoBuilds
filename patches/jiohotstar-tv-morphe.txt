@@ -1,7 +1,31 @@
-# Use the Android TV updater patch (APP_PREFIX=jiohotstar-tv) so TV builds track
-# jiohotstar-tv-* release assets rather than mobile jiohotstar-*.
+# Exclude Mobile JioHotstar patches in case TV targets 26.11.23.1 under in.startv.hotstar.
+- Remove ads
+- Bypass signature check
+- Premium unlock
+- Enable screenshots
+- Use system font
+- Monochrome icon support
+- Hide notification nudge
+- Add Brokenn settings
 - Enable in-app update checker
+- Enable all codecs
+- Force HDR10
+- Enable screen mirroring
+- Feed filter
+- Customize navigation bar
+- Hide kids profile
+- Remove top bar switcher
+- Remove ChatGPT AI assistant
+- Hide player buttons
+- Hide watch page elements
+# Enable JioHotstar Android TV patches + TV updater + TV clone package.
++ Remove ads (Android TV)
++ Pretend as Mobile App
++ Disable launch sound
++ Hide 4K badge
++ Hide live brand badge (Android TV)
++ Hide live view counter (Android TV)
++ Aapam Extended Settings
++ Multi account support
 + Enable in-app update checker (Android TV)
-# Clone to a TV-specific .tv.morphe package so patched builds install alongside
-# both preinstalled stock in.startv.hotstar on Android TVs and mobile clones.
 + Clone app {packageName=in.startv.hotstar.tv.morphe}
