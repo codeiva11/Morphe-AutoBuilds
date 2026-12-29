@@ -395,6 +395,21 @@ def filter_versions_by_form_factor(
     if not allowed_vers:
         return candidates
     filtered = [v for v in candidates if v in allowed_vers]
+    missing = sorted(
+        [v for v in allowed_vers if v not in filtered],
+        key=utils.normalize_version,
+        reverse=True,
+    )
+    if missing:
+        merged = sorted(
+            filtered + missing,
+            key=utils.normalize_version,
+            reverse=True,
+        )
+        logging.info(
+            f"Resolved {app_name} versions for form_factor={ff}: {candidates} -> {merged}"
+        )
+        return merged
     if filtered and len(filtered) < len(candidates):
         logging.info(
             f"Filtered {app_name} versions for form_factor={ff}: {candidates} -> {filtered}"

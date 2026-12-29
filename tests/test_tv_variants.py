@@ -100,6 +100,51 @@ def test_downloader_filters_candidates_by_form_factor():
     assert filtered == ["26.12.07.0", "26.11.23.1"]
 
 
+def test_downloader_recovers_tv_versions_omitted_from_cli_candidates():
+    zee5_doc = {
+        "patches": [
+            {
+                "compatiblePackages": [
+                    {
+                        "packageName": "com.graymatrix.did",
+                        "formFactor": "TV",
+                        "targets": [{"version": "5.83.2"}, {"version": "5.92.4"}],
+                    },
+                    {
+                        "packageName": "com.graymatrix.did",
+                        "formFactor": "MOBILE",
+                        "targets": [{"version": "39.64.5"}],
+                    },
+                ]
+            }
+        ]
+    }
+    with mock.patch.object(utils, "fetch_json", lambda url: zee5_doc):
+        resolved = downloader.filter_versions_by_form_factor(
+            "zee5-tv", "morphe", ["39.64.5"]
+        )
+    assert resolved == ["5.92.4", "5.83.2"]
+
+    hotstar_doc = {
+        "patches": [
+            {
+                "compatiblePackages": [
+                    {
+                        "packageName": "in.startv.hotstar",
+                        "formFactor": "TV",
+                        "targets": [{"version": "26.11.23.1"}, {"version": "26.12.07.0"}],
+                    }
+                ]
+            }
+        ]
+    }
+    with mock.patch.object(utils, "fetch_json", lambda url: hotstar_doc):
+        merged = downloader.filter_versions_by_form_factor(
+            "jiohotstar-tv", "morphe", ["26.11.23.1"]
+        )
+    assert merged == ["26.12.07.0", "26.11.23.1"]
+
+
 def test_ensure_usable_apk_accepts_prime_video_tv_allabis():
     with tempfile.TemporaryDirectory() as td:
         for name in (
