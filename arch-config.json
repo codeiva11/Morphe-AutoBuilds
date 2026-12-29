@@ -11,7 +11,7 @@
     "app_name": "instagram",
     "source": "piko",
     "arches": [
-      "universal"
+      "arm64-v8a"
     ]
   },
   {

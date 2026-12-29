@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import time
 from pathlib import Path
 from src import (
@@ -510,6 +511,10 @@ def resolve_candidate_versions(
         raise FileNotFoundError(
             f"Config file not found for {app_name} on any supported platform"
         )
+
+    version_override = (os.environ.get("VERSION_OVERRIDE") or "").strip()
+    if version_override:
+        return [version_override], "override"
 
     for _, config in configs:
         pinned = (config.get("version") or "").strip()

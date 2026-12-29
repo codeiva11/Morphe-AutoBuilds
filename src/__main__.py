@@ -535,9 +535,19 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str:
                     # Second bundle: Sunil's own morphe-patches, which carries the
                     # in-app update checker for the non-YouTube apps. Patch
                     # selections are per-bundle, so the -e must follow this --patches.
+                    disabled_morphe = {
+                        morphe_exclude_patches[i + 1].lower()
+                        for i in range(0, len(morphe_exclude_patches) - 1, 2)
+                        if morphe_exclude_patches[i] == "-d"
+                    }
+                    updater_flag = (
+                        ["-e", "Enable in-app update checker"]
+                        if "enable in-app update checker" not in disabled_morphe
+                        else []
+                    )
                     morphe_cmd += [
                         "--patches", str(morphe_patches),
-                        "-e", "Enable in-app update checker",
+                        *updater_flag,
                         *morphe_exclude_patches, *morphe_include_patches,
                     ]
                 morphe_cmd += [

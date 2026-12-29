@@ -1,5 +1,9 @@
 name: Auto Build and Release Morphe
 
+concurrency:
+  group: auto-build-and-release
+  cancel-in-progress: false
+
 on:
   push:
     branches:
@@ -15,7 +19,7 @@ on:
         required: false
         default: false
   schedule:
-    - cron: '0 6 * * *'  # Daily at 6 AM UTC
+    - cron: '*/30 * * * *'  # Check every 30 minutes for upstream/patch updates
 
 jobs:
   download-tools:
@@ -67,6 +71,7 @@ jobs:
       total_count: ${{ steps.check.outputs.total_count }}
       carry_count: ${{ steps.check.outputs.carry_count }}
       incremental: ${{ steps.check.outputs.incremental }}
+      head_sha: ${{ steps.sync.outputs.head_sha }}
 
     steps:
       - name: Checkout Repository
@@ -76,9 +81,11 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Sync with Upstream
+        id: sync
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+          PRE_MERGE=$(git rev-parse HEAD)
           git remote add upstream https://github.com/RookieEnough/Morphe-AutoBuilds.git || true
           git fetch upstream main
           BEHIND=$(git rev-list --count HEAD..upstream/main)
@@ -89,25 +96,41 @@ jobs:
               echo "Merge succeeded."
             else
               echo "Merge hit conflicts; resolving in favour of HEAD (our side)..."
-              # -X ours does not resolve modify/delete conflicts: files we
-              # deleted (e.g. apps/codeberg/facebook.json, removed on purpose)
-              # but upstream modified stay unmerged. Keep our deletion.
-              git status --porcelain | awk '$1 == "DU" {print $2}' | while read -r f; do git rm -- "$f"; done
-              # Any other unmerged paths: take our version.
-              git diff --name-only --diff-filter=U | while read -r f; do git checkout --ours -- "$f" 2>/dev/null; git add -- "$f"; done
-              git commit --no-edit || true
+              # -X ours does not resolve delete/modify conflicts: files we
+              # deleted on purpose stay unmerged. Keep our deletion.
+              while IFS= read -r line; do
+                code="${line:0:2}"
+                file="${line:3}"
+                case "$code" in
+                  DU|DD) git rm -q -- "$file" 2>/dev/null || true ;;
+                  *U*|AA)
+                    git checkout --ours -- "$file" 2>/dev/null || true
+                    git add -- "$file" 2>/dev/null || true ;;
+                esac
+              done < <(git status --porcelain)
+              git -c core.editor=true merge --continue || git commit --no-edit || true
             fi
-            # GITHUB_TOKEN cannot push commits that add/modify workflow files;
-            # keep our own workflows authoritative so the push is not rejected.
-            # (checkout alone does not drop upstream-added workflow files from
-            # the index, so clear the index entries first.)
-            git rm --cached -r .github/workflows/ >/dev/null 2>&1 || true
-            git checkout HEAD^1 -- .github/workflows/ || true
-            git commit --amend --no-edit || true
-            git push origin main || true
+            POST_MERGE=$(git rev-parse HEAD)
+            if [ "$POST_MERGE" != "$PRE_MERGE" ]; then
+              # GITHUB_TOKEN cannot push commits that add/modify workflow files;
+              # keep our own workflows authoritative so the push is not rejected.
+              git rm --cached -r .github/workflows/ >/dev/null 2>&1 || true
+              git checkout "$PRE_MERGE" -- .github/workflows/ || true
+              git clean -fd -- .github/workflows/ >/dev/null 2>&1 || true
+              if ! git diff --cached --quiet; then
+                git commit --amend --no-edit || true
+              fi
+              if git push origin main; then
+                echo "Pushed upstream sync commit to origin/main."
+              else
+                echo "::warning::Failed to push upstream sync commit; building pre-merge HEAD instead."
+                git reset --hard "$PRE_MERGE"
+              fi
+            fi
           else
             echo "Already fully in sync with upstream."
           fi
+          echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -164,8 +187,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
-
-      - name: Use Build Matrix from Check
+        with:
+          ref: ${{ needs.check-updates.outputs.head_sha }}
         id: read-matrix
         run: |
           MATRIX='${{ needs.check-updates.outputs.build_matrix }}'
@@ -197,6 +220,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check-updates.outputs.head_sha }}
 
       - name: Restore Cached Tools
         uses: actions/cache@v4
@@ -274,6 +299,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check-updates.outputs.head_sha }}
 
       - name: Download Build Plan
         uses: actions/download-artifact@v4
@@ -435,7 +462,7 @@ jobs:
           ---
           
           ## ⚙️ Build Information
-          - **Auto-built daily at 6 AM UTC**
+          - **Auto-checked every 30 minutes for upstream/patch updates**
           - **Multiple architecture support** (arm64-v8a, armeabi-v7a, universal)
           - **Latest Morphe patches**
           - **Updated automatically**
@@ -449,7 +476,7 @@ jobs:
           These APKs are built automatically. Use at your own risk.
           
           ## 🔄 Update Schedule
-          - Automatic updates daily at 6 AM UTC
+          - Automatic update checks every 30 minutes
           - Manual updates available via workflow dispatch
           - Creates `latest` if missing and uploads rebuilt assets in place
           EOF
@@ -545,5 +572,5 @@ jobs:
       - name: Delete Old Workflow Runs
         uses: Mattraks/delete-workflow-runs@v2
         with:
-          retain_days: 3
-          keep_minimum_runs: 5
+          retain_days: 2
+          keep_minimum_runs: 10

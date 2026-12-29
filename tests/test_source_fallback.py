@@ -168,6 +168,18 @@ def test_apkmirror_is_retried_when_cloudflare_blocks_it():
     assert len(attempts) == 2, f"APKMirror should be attempted twice, got {len(attempts)}"
 
 
+def test_version_override_wins_over_pinned_config():
+    import os
+    from unittest import mock as _mock
+
+    with _mock.patch.dict(os.environ, {"VERSION_OVERRIDE": "21.99.999"}):
+        candidates, mode = downloader.resolve_candidate_versions(
+            "youtube", "morphe-cli.jar", "patches.mpp"
+        )
+    assert candidates == ["21.99.999"]
+    assert mode == "override"
+
+
 def main():
     tests = [
         value
