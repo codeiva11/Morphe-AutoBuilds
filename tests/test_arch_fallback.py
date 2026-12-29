@@ -163,6 +163,38 @@ def test_patch_declared_version_codes_are_recorded_per_abi():
     assert utils.preferred_version_code("arm64-v8a") is None
 
 
+def test_abi_rejection_returns_none_instead_of_upstream_error():
+    """A universal pass whose downloads were rejected as arm64-only must return
+    None so _build_arches_with_fallback can build arm64-v8a."""
+    import tempfile
+
+    downloader.clear_rejected_abis()
+    with tempfile.TemporaryDirectory() as td:
+        cli = Path(td) / "morphe-cli.jar"
+        patches = Path(td) / "patches.mpp"
+        cli.write_bytes(b"cli")
+        patches.write_bytes(b"mpp")
+
+        def reject_universal(*args, **kwargs):
+            downloader.record_rejected_abis(["arm64-v8a"])
+            return None, None, []
+
+        with mock.patch.object(downloader, "download_required", lambda s: ([cli, patches], "src")), \
+             mock.patch.object(downloader, "resolve_candidate_versions", lambda *a: (["3.0.485.4147"], "compat")), \
+             mock.patch.object(downloader, "download_apkmirror", reject_universal), \
+             mock.patch.object(downloader, "download_apkpure", lambda *a, **k: (None, None, [])), \
+             mock.patch.object(downloader, "download_aptoide", lambda *a, **k: (None, None, [])), \
+             mock.patch.object(downloader, "download_uptodown", lambda *a, **k: (None, None, [])), \
+             mock.patch.object(downloader, "download_apkfab", lambda *a, **k: (None, None, [])), \
+             mock.patch.object(downloader, "download_androidapksbox", lambda *a, **k: (None, None, [])), \
+             mock.patch.object(downloader, "download_github", lambda *a, **k: (None, None, [])), \
+             mock.patch.object(downloader, "download_codeberg", lambda *a, **k: (None, None, [])), \
+             mock.patch.object(downloader, "download_apkcombo", lambda *a, **k: (None, None, [])):
+            res = pipeline.run_build("prime-video", "semicoloncolonel", "universal")
+        assert res is None
+    downloader.clear_rejected_abis()
+
+
 def main():
     tests = [
         value

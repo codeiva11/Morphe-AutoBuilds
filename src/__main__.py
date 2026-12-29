@@ -325,6 +325,20 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str:
     if input_apk is None or not used_method or not version:
         logging.error(f"❌ Failed to download APK for {app_name}")
         logging.error("All download sources failed. Skipping this app.")
+        # If mirrors served downloads whose only problem was lacking the
+        # higher ABI (e.g. arm64-v8a splits rejected during a universal pass),
+        # return None so _build_arches_with_fallback can try the covered fallback ABI
+        # instead of aborting early with UpstreamUnavailableError.
+        rejected_abis = downloader.get_rejected_abis()
+        if any(
+            utils.required_abis_for_arch(fb) <= rejected_abis
+            for fb in downloader.fallback_arches(arch)
+        ):
+            logging.info(
+                f"Saw downloads for {sorted(rejected_abis)} while targeting {arch}; "
+                "deferring to fallback architecture."
+            )
+            return None
         expected = declared_code or utils.preferred_version_code(arch)
         if mismatches and expected:
             # Every source offered a build the patches do not target. Say so
