@@ -1,0 +1,13 @@
+{
+    "org": "jiostar-india-private-limited",
+    "name": "jiohotstar-android-tv",
+    "type": "BUNDLE",
+    "arch": "universal",
+    "dpi": "120-640dpi",
+    "package": "in.startv.hotstar",
+    "form_factor": "TV",
+    "mirrors": [
+        "apkmirror"
+    ],
+    "version": ""
+}

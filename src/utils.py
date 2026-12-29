@@ -788,10 +788,14 @@ def ensure_usable_apk(apk_path: Path, app_name: str, version: str) -> Path | Non
         return None
 
     if version:
-        m = re.search(r"[-_vV](\d+(?:\.\d+)+)", apk_path.name)
+        m = re.search(
+            r"[-_vV](\d+(?:\.\d+)+(?:\+v\d+(?:\.\d+)*(?:-[a-zA-Z0-9]+)?)?)",
+            apk_path.name,
+        )
         if m:
             detected_ver = m.group(1).strip()
-            if normalize_version(detected_ver) != normalize_version(version):
+            expected_ver = version.split("+", 1)[0] if ("+" in version and "+" not in detected_ver) else version
+            if normalize_version(detected_ver) != normalize_version(expected_ver):
                 logging.warning(
                     f"Discarding {apk_path.name}: version mismatch (detected v{detected_ver}, requested v{version})"
                 )

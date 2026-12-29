@@ -312,11 +312,16 @@ def _scrape_release_url_from_soup(
 ) -> str | None:
     """Scan a BeautifulSoup-parsed APKMirror page for a release link matching the version.
     Returns the full release page URL if found, else None."""
-    # Generate version variations (original + stripped of leading zeros like 26.04.05 -> 26.4.5)
+    # Generate version variations (original, without '+' for APKMirror slugs
+    # like 6-24-15v16-0-1-422-allabis, and stripped of leading zeros).
     version_variants = [version]
+    if "+" in version:
+        version_variants.append(version.replace("+", ""))
     clean_v = ".".join(str(int(p)) if p.isdigit() else p for p in version.split('.'))
-    if clean_v != version:
+    if clean_v not in version_variants:
         version_variants.append(clean_v)
+        if "+" in clean_v:
+            version_variants.append(clean_v.replace("+", ""))
 
     app_slug = (config.get('name') or config.get('app_slug') or '').lower()
     org_slug = (config.get('org') or '').lower()
@@ -364,9 +369,10 @@ def _scrape_release_url_from_soup(
                     continue
 
                 # Match bounded version, also allowing directly appended 5+ digit versionCodes
-                # like busuu's 32-41-01667052-release slug.
+                # like busuu's 32-41-01667052-release slug. Case-insensitive for version
+                # tags such as Prime Video TV's '-allAbis' vs lowercase '-allabis' hrefs.
                 ver_pattern = re.escape(current_ver_dash)
-                if not re.search(rf'(?:^|[/-]){ver_pattern}(?:[/-]|\d{{5,}}(?=[/-]|$)|$)', href):
+                if not re.search(rf'(?:^|[/-]){ver_pattern}(?:[/-]|\d{{5,}}(?=[/-]|$)|$)', href, re.IGNORECASE):
                     continue
 
                 tier = 1
@@ -545,8 +551,12 @@ def get_download_link(version: str, app_name: str, config: dict, arch: str = Non
     def _has_version_token(text: str, ver: str) -> bool:
         if not text or not ver:
             return False
-        for cand in (ver, ver.replace(".", "-")):
-            if re.search(rf"(?<![\d.]){re.escape(cand)}(?![\d.])", text):
+        candidates = (ver, ver.replace(".", "-"))
+        if "+" in ver:
+            no_plus = ver.replace("+", "")
+            candidates = (*candidates, no_plus, no_plus.replace(".", "-"))
+        for cand in candidates:
+            if re.search(rf"(?<![\d.]){re.escape(cand)}(?![\d.])", text, re.IGNORECASE):
                 return True
         return False
 
@@ -609,27 +619,32 @@ def get_download_link(version: str, app_name: str, config: dict, arch: str = Non
             encoded_release_name = quote(release_name, safe='')
             org = config.get('org', '')
             encoded_org = quote(org, safe='')
+            ver_slugs = list(dict.fromkeys([
+                current_ver_str,
+                current_ver_str.replace("+", ""),
+                current_ver_str.replace("+", "").lower(),
+            ]))
 
             for app_slug in app_slugs:
                 encoded_name = quote(app_slug, safe='')
+                for ver_slug in ver_slugs:
+                    # Prefer the explicit release slug; it is more stable than a
+                    # display name and supports apps whose title changes over time.
+                    url_patterns.append(f"{base_url}/apk/{org}/{encoded_name}/{encoded_release_name}-{ver_slug}-release/")
 
-                # Prefer the explicit release slug; it is more stable than a
-                # display name and supports apps whose title changes over time.
-                url_patterns.append(f"{base_url}/apk/{org}/{encoded_name}/{encoded_release_name}-{current_ver_str}-release/")
+                    if release_name != app_slug:
+                        url_patterns.append(f"{base_url}/apk/{org}/{encoded_name}/{encoded_name}-{ver_slug}-release/")
 
-                if release_name != app_slug:
-                    url_patterns.append(f"{base_url}/apk/{org}/{encoded_name}/{encoded_name}-{current_ver_str}-release/")
+                    if org and org != release_name and org != app_slug:
+                        url_patterns.append(f"{base_url}/apk/{org}/{encoded_name}/{encoded_org}-{ver_slug}-release/")
 
-                if org and org != release_name and org != app_slug:
-                    url_patterns.append(f"{base_url}/apk/{org}/{encoded_name}/{encoded_org}-{current_ver_str}-release/")
+                    url_patterns.append(f"{base_url}/apk/{org}/{encoded_name}/{encoded_release_name}-{ver_slug}/")
 
-                url_patterns.append(f"{base_url}/apk/{org}/{encoded_name}/{encoded_release_name}-{current_ver_str}/")
+                    if release_name != app_slug:
+                        url_patterns.append(f"{base_url}/apk/{org}/{encoded_name}/{encoded_name}-{ver_slug}/")
 
-                if release_name != app_slug:
-                    url_patterns.append(f"{base_url}/apk/{org}/{encoded_name}/{encoded_name}-{current_ver_str}/")
-
-                if org and org != release_name and org != app_slug:
-                    url_patterns.append(f"{base_url}/apk/{org}/{encoded_name}/{encoded_org}-{current_ver_str}/")
+                    if org and org != release_name and org != app_slug:
+                        url_patterns.append(f"{base_url}/apk/{org}/{encoded_name}/{encoded_org}-{ver_slug}/")
             
             # Remove duplicate patterns
             url_patterns = list(dict.fromkeys(url_patterns))

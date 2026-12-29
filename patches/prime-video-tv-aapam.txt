@@ -1,0 +1,3 @@
+# Clone to com.amazon.amazonvideo.livingroom.mod so the patched Prime Video
+# TV app installs cleanly alongside non-removable system Prime Video on TV boxes.
++ Clone Prime Video

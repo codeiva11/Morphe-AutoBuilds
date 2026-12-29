@@ -306,6 +306,103 @@ def _download_links(links: list[str]) -> Path | None:
     return first
 
 
+def _explicit_app_configs(app_name: str) -> list[tuple[str, dict]]:
+    configs = []
+    for platform in _CANDIDATE_PLATFORMS:
+        config = _platform_config(app_name, platform)
+        if config:
+            configs.append((platform, config))
+    return configs
+
+
+def allowed_mirrors(app_name: str) -> set[str] | None:
+    """Return lowercase platform names allowed for ``app_name``, or None for all."""
+    mirrors: set[str] = set()
+    for _, config in _explicit_app_configs(app_name):
+        raw = config.get("mirrors")
+        if isinstance(raw, list) and raw:
+            mirrors.update(str(m).strip().lower() for m in raw if str(m).strip())
+    return mirrors or None
+
+
+def app_form_factor(app_name: str) -> str:
+    """Return configured form_factor (e.g. 'TV' or 'MOBILE') for ``app_name``."""
+    for _, config in _explicit_app_configs(app_name):
+        ff = str(config.get("form_factor") or "").strip().upper()
+        if ff:
+            return ff
+    return ""
+
+
+def _app_package(app_name: str) -> str:
+    for _, config in _explicit_app_configs(app_name):
+        pkg = str(config.get("package") or "").strip()
+        if pkg:
+            return pkg
+    return ""
+
+
+def filter_versions_by_form_factor(
+    app_name: str, source: str, candidates: list[str]
+) -> list[str]:
+    """Filter compatible versions by ``form_factor`` when a bundle targets both Mobile & TV
+    under the same package name (e.g. ``in.startv.hotstar``)."""
+    ff = app_form_factor(app_name)
+    pkg = _app_package(app_name)
+    if not ff or not pkg or not candidates or not source:
+        return candidates
+    src_path = Path("sources") / f"{source}.json"
+    if not src_path.exists():
+        return candidates
+    try:
+        src_data = json.loads(src_path.read_text(encoding="utf-8"))
+    except Exception:
+        return candidates
+    if not isinstance(src_data, list):
+        return candidates
+
+    allowed_vers: set[str] = set()
+    for entry in src_data:
+        if not isinstance(entry, dict):
+            continue
+        user = (entry.get("user") or "").strip()
+        repo = (entry.get("repo") or "").strip()
+        tag = (entry.get("tag") or "latest").strip() or "latest"
+        if not (user and repo) or repo.lower().endswith("cli"):
+            continue
+        urls = [f"https://raw.githubusercontent.com/{user}/{repo}/HEAD/patches-list.json"]
+        if tag not in ("", "latest", "dev", "prerelease"):
+            urls.insert(0, f"https://raw.githubusercontent.com/{user}/{repo}/{tag}/patches-list.json")
+        for url in urls:
+            try:
+                doc = utils.fetch_json(url)
+            except Exception:
+                continue
+            for patch in (doc or {}).get("patches") or []:
+                for cp in patch.get("compatiblePackages") or []:
+                    if (cp.get("packageName") or "") != pkg:
+                        continue
+                    cp_ff = str(cp.get("formFactor") or "").strip().upper()
+                    if cp_ff != ff:
+                        continue
+                    for tgt in cp.get("targets") or []:
+                        ver = str((tgt or {}).get("version") or "").strip()
+                        if ver:
+                            allowed_vers.add(ver)
+            if allowed_vers:
+                break
+
+    if not allowed_vers:
+        return candidates
+    filtered = [v for v in candidates if v in allowed_vers]
+    if filtered and len(filtered) < len(candidates):
+        logging.info(
+            f"Filtered {app_name} versions for form_factor={ff}: {candidates} -> {filtered}"
+        )
+        return filtered
+    return candidates
+
+
 def download_platform(
     app_name: str,
     platform: str,
@@ -315,6 +412,10 @@ def download_platform(
     override_version: str = None,
 ) -> tuple[Path | None, str | None, list[str]]:
     try:
+        allowed = allowed_mirrors(app_name)
+        if allowed is not None and platform.lower() not in allowed:
+            logging.debug(f"Skipping mirror {platform} for {app_name}: restricted to {sorted(allowed)}")
+            return None, None, []
         config_path = Path("apps") / platform / f"{app_name}.json"
         config = None
         if config_path.exists():
@@ -502,8 +603,11 @@ def resolve_candidate_versions(
     used to apply per source, but lets ``run_build`` try each version across
     every mirror before accepting an older version from one mirror.
     """
+    allowed = allowed_mirrors(app_name)
     configs = []
     for platform in _CANDIDATE_PLATFORMS:
+        if allowed is not None and platform.lower() not in allowed:
+            continue
         config = _platform_config(app_name, platform)
         if config:
             configs.append((platform, config))

@@ -197,6 +197,14 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str:
         downloader.download_codeberg,
         downloader.download_apkcombo,
     ]
+    allowed = downloader.allowed_mirrors(app_name)
+    if allowed is not None:
+        filtered_methods = [
+            m for m in download_methods
+            if m.__name__.removeprefix("download_").lower() in allowed
+        ]
+        if filtered_methods:
+            download_methods = filtered_methods
 
     input_apk = None
     version = None
@@ -212,6 +220,7 @@ def run_build(app_name: str, source: str, arch: str = "universal") -> str:
     candidates, version_mode = downloader.resolve_candidate_versions(
         app_name, str(cli), str(patches)
     )
+    candidates = downloader.filter_versions_by_form_factor(app_name, source, candidates)
     logging.info(
         f"Patch-compatible candidate versions: {candidates} (mode={version_mode})"
     )

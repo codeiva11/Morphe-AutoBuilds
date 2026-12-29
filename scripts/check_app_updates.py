@@ -164,9 +164,16 @@ def fetch_latest_app_version(app_name: str) -> str:
 
         # APKCombo is a package-name based final provider, so it needs no
         # per-app config file.  Use it only if the configured store was
-        # unreachable; this preserves primary-store version preference while
-        # avoiding a false "no update" result during Cloudflare outages.
-        if not resolved:
+        # unreachable and mirror selection does not exclude apkcombo; this
+        # preserves primary-store version preference while avoiding a false
+        # "no update" result during Cloudflare outages.
+        raw_mirrors = config.get("mirrors")
+        allow_apkcombo = not (
+            isinstance(raw_mirrors, list)
+            and raw_mirrors
+            and "apkcombo" not in {str(m).strip().lower() for m in raw_mirrors}
+        )
+        if not resolved and allow_apkcombo:
             try:
                 fallback = importlib.import_module("src.apkcombo")
                 ver = fallback.get_latest_version(app_name, config)
@@ -787,7 +794,8 @@ def _patch_list_urls(provider: str, entry: dict, release: Optional[dict]) -> Lis
     return urls
 
 
-def _pick_recommended_target(patches_json: dict, package_name: str) -> str:
+def _pick_recommended_target(patches_json: dict, package_name: str,
+                             form_factor: str = "") -> str:
     """Given a parsed patches-list.json and a package, return the highest
     non-experimental supported version (i.e. the one the builder ships).
 
@@ -805,6 +813,7 @@ def _pick_recommended_target(patches_json: dict, package_name: str) -> str:
     if not isinstance(patches, list):
         return ""
 
+    target_ff = (form_factor or "").strip().upper()
     stable: List[str] = []
     any_kind: List[str] = []
 
@@ -816,6 +825,10 @@ def _pick_recommended_target(patches_json: dict, package_name: str) -> str:
                 continue
             if (pkg.get("packageName") or "") != package_name:
                 continue
+            if target_ff:
+                pkg_ff = str(pkg.get("formFactor") or "").strip().upper()
+                if pkg_ff and pkg_ff != target_ff:
+                    continue
             for tgt in pkg.get("targets") or []:
                 if not isinstance(tgt, dict):
                     continue
@@ -860,6 +873,7 @@ def fetch_recommended_version(app_name: str, source: str) -> str:
 
     config, _platform = load_app_config(app_name)
     package = (config or {}).get("package") or ""
+    form_factor = str((config or {}).get("form_factor") or "").strip().upper()
 
     src_file = SOURCES_DIR / f"{source}.json"
     if not src_file.exists():
@@ -916,7 +930,7 @@ def fetch_recommended_version(app_name: str, source: str) -> str:
                         continue
                     pj = _fetch_patches_list_doc(asset_url)
                     if pj is not None:
-                        resolved = _pick_recommended_target(pj, package)
+                        resolved = _pick_recommended_target(pj, package, form_factor=form_factor)
                         if resolved:
                             break
                 if resolved:
@@ -928,7 +942,7 @@ def fetch_recommended_version(app_name: str, source: str) -> str:
                     pj = _fetch_patches_list_doc(url)
                     if pj is None:
                         continue
-                    resolved = _pick_recommended_target(pj, package)
+                    resolved = _pick_recommended_target(pj, package, form_factor=form_factor)
                     if resolved:
                         break
                 if resolved:

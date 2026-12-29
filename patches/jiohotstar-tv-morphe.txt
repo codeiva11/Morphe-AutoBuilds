@@ -1,0 +1,7 @@
+# Use the Android TV updater patch (APP_PREFIX=jiohotstar-tv) so TV builds track
+# jiohotstar-tv-* release assets rather than mobile jiohotstar-*.
+- Enable in-app update checker
++ Enable in-app update checker (Android TV)
+# Clone to a TV-specific .tv.morphe package so patched builds install alongside
+# both preinstalled stock in.startv.hotstar on Android TVs and mobile clones.
++ Clone app {packageName=in.startv.hotstar.tv.morphe}

@@ -1,0 +1,10 @@
+{
+    "org": "z5x-global-fz-llc",
+    "name": "zee5-movies-tv-shows-series-android-tv",
+    "type": "BUNDLE",
+    "arch": "universal",
+    "dpi": "nodpi",
+    "package": "com.graymatrix.did",
+    "form_factor": "TV",
+    "version": ""
+}

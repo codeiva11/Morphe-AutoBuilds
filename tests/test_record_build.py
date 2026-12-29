@@ -47,6 +47,10 @@ def test_empty_inputs_are_rejected():
 
 def test_version_extraction_still_works_for_scoped_names():
     assert extract_version("discord-armeabi-v7a-morphe-patches-v351.11.apk") == "351.11"
+    assert (
+        extract_version("prime-video-tv-universal-aapam-v6.24.15+v16.0.1.422-allAbis.apk")
+        == "6.24.15+v16.0.1.422-allAbis"
+    )
     assert extract_version("hush-unpacker-0.25.0.apk") == ""
 
 

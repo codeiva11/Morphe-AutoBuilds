@@ -73,12 +73,16 @@ from record_build import extract_version_from_filename  # noqa: E402
 # letter right after the digit, e.g. "v8a"). Otherwise the identity prefix would
 # be truncated at the arch segment.
 # Some apps append a release-channel suffix after the version, e.g.
-# "x-new-...-v12.46.1-prod.01.apk" or "x-...-v12.19.1-release.0.apk".
-# The channel is part of the version, not the identity: without this group the
-# marker failed to match those names entirely, the identity fell back to the
-# whole filename, and superseded versions were never deleted (the release kept
-# accumulating old x-new builds while the job still reported SUCCESS).
-VERSION_MARKER = re.compile(r"-v\d[\d.()+\-]*(?:-(?P<flavor>mod|original))?(?:-(?:prod|release)(?:\.[\d.]+)?)?\.apk$", re.IGNORECASE)
+# "x-new-...-v12.46.1-prod.01.apk" or "x-...-v12.19.1-release.0.apk", or
+# Prime Video Android TV "+v16.0.1.422-allAbis" / "+v15.5.0.70-armv7a".
+# The channel/build tag is part of the version, not the identity: without this
+# group the marker failed to match those names entirely, the identity fell back
+# to the whole filename, and superseded versions were never deleted (the release
+# kept accumulating old builds while the job still reported SUCCESS).
+VERSION_MARKER = re.compile(
+    r"-v\d[\d.()\-]*(?:\+(?:v\d[\d.]*(?:-(?:allabis|armv7a|arm64|arm64-v8a|armeabi-v7a))?|[\d.()\-]+))*(?:-(?P<flavor>mod|original))?(?:-(?:prod|release)(?:\.[\d.]+)?)?\.apk$",
+    re.IGNORECASE,
+)
 
 
 def gh_release_assets(release: str) -> List[dict]:

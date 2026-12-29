@@ -57,6 +57,18 @@ def test_multi_arch_app_keeps_every_arch():
         OLD_UNIVERSAL, {NEW_ARM64}, multi_apps={"x-new"}) is None
 
 
+def test_prime_video_tv_allabis_version_marker():
+    old_tv = "prime-video-tv-universal-aapam-v6.24.8+v16.0.0.361-allAbis.apk"
+    new_tv = "prime-video-tv-universal-aapam-v6.24.15+v16.0.1.422-allAbis.apk"
+    assert cleanup.identity_prefix(old_tv) == "prime-video-tv-universal-aapam"
+    assert cleanup.identity_prefix(new_tv) == "prime-video-tv-universal-aapam"
+    assert cleanup.archless_identity(old_tv) == "prime-video-tv-aapam"
+    assert cleanup.compare_versions(
+        cleanup.normalize_version("6.24.15+v16.0.1.422-allAbis"),
+        cleanup.normalize_version("6.24.8+v16.0.0.361-allAbis"),
+    ) > 0
+
+
 def test_same_arch_and_other_flavor_are_not_cross_arch():
     same_arch = "x-new-universal-piko-patches-v12.54.0-prod.01.apk"
     assert cleanup.cross_arch_superseded_by(

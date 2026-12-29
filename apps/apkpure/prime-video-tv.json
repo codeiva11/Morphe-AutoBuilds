@@ -1,0 +1,7 @@
+{
+    "name": "prime-video-android-tv",
+    "package": "com.amazon.amazonvideo.livingroom",
+    "arch": "armeabi-v7a",
+    "form_factor": "TV",
+    "version": ""
+}
